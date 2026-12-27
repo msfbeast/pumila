@@ -36,6 +36,73 @@ IOKit drivers for the Pi 5's BCM2712 and RP1 hardware. We build them as freestan
 | `gen_vma2_kpi.py` / `vma2_kpi.hpp` | KPI linker generator. Pulls 391 XNU KPIs and 196 IOKit vtable slot offsets (AppleSMC, IOHIDEventService, IOUserClient, IOReporter, IORS232SerialStreamSync, IOAudioFamily and IO80211/IOSkywalk among them) straight out of your `vma2` kernelcache. |
 | `build_malum_kext.py` | Builds and injects the kext. Compiles with per-file `-O2`/`-Os`/`-Oz` + `-fno-unroll-loops`, links with `ld.lld` into FairPlayIOKit's RO (`256 KiB @ 0xfffffe0008d00000`), RX2 (`188 KiB @ 0xfffffe0008d40000`, Wi-Fi and Bluetooth code), add-on slot (`64 KiB @ 0xfffffe0008d6f000`, empty, `addon_slot.h`), RX (`444 KiB @ 0xfffffe0008d88000`) and RW (`24 KiB @ 0xfffffe000ad1e000`) regions and into the padding at the end of `__DATA` (RW2, `15 KiB @ 0xfffffe000ae20340`, zero-initialised data of the files in `FAR_BSS_SOURCES`), checks each region's bounds and that no other kext owns it and patches the `bsd_init` entry hook. Takes `--brk-test-ro`. |
 
+## Experimental Pi 3 VideoCore IV offscreen tests
+
+[The probe](../tests/pi/vc4_probe.cpp) builds separately from XNU, Metal and the boot image. It exposes no
+user client. WindowServer still uses `present_cpu()`. The Pi 5 command format and GPU MMU are incompatible.
+
+* [VC4 control lists](vc4_transfer.hpp) clear or copy a private, tightly packed 800×480 image with CT1.
+* [A single QPU](vc4_qpu.hpp) converts tight RGhA or BGRA to opaque BGRA at 800×480. It optionally doubles
+  a 400×240 input with nearest-neighbor sampling and blends an 800×480 premultiplied BGRA overlay. Each
+  16×4 block uses four VPM rows. RGhA indexes a 256 KiB table built from the CPU half conversion for exact
+  clamping and rounding. This test rebuilds the table and submits one job at a time. No speedup is assumed.
+
+### Host checks
+
+Run from the repository root with Python 3.11, Apple Clang 21, ld.lld 23 and QEMU 11.1.2 on PATH.
+
+```sh
+python3 tests/test_pi3_vc4.py -v
+python3 tests/pi/build_vc4_probe.py --out build/vc4
+```
+
+The host models decode packets and QPU instructions under ASan/UBSan and in release mode. They compare
+all output pixels against the CPU canvas and exercise malformed addresses, queue failures, stalls, counter
+wrap, output corruption and guard damage. The instruction interpreter covers only the emitted subset.
+QEMU raspi3b checks ARM startup, UART, mailbox and the expected firmware refusal before V3D access.
+Neither models GPU timing, coherency or real VC4 execution.
+
+For an independent encoding check, put [vc4asm and vc4dis](https://github.com/maazl/vc4asm/tree/80ab48de58ca6db3c0c52fbc93b6ed3e77177297)
+(GPL-3.0-or-later, external tools only) on PATH. Check for verifier warnings and compare the binaries.
+
+```sh
+set -e
+clang++ -std=c++20 -Wall -Wextra -Werror -Imalum-kext -O2 tests/drivers/vc4_qpu_test.cpp -o build/vc4/model
+for i in 0 1 2 3 4 5 6 7
+do
+    file=build/vc4/mode$i
+    build/vc4/model "$i" > "$file.bin"
+    vc4dis -F -V "$file.bin" > "$file.qasm"
+    if grep -F '.long' "$file.qasm"; then exit 1; fi
+    vc4asm -V -o "$file.check" "$file.qasm"
+    cmp "$file.bin" "$file.check"
+done
+```
+
+Mode bits 0, 1 and 2 enable the overlay, doubling and BGRA input respectively. For replay,
+`build/vc4/model --rgba16f` reads exactly 800×480 little-endian RGBA half pixels on stdin and writes
+opaque BGRA8 on stdout. A converted screenshot checks color round-tripping only.
+
+### Physical validation still required
+
+Use a separately reviewed, standalone Pi 3B/3B+ firmware boot with the full firmware, AArch64 EL2 entry
+at 0x80000, MMU and data cache off, no initrd or other payload, exclusive V3D and UART at 115200 8N1.
+Do not substitute this image into a macOS boot. Verify the firmware ARM split, direct bus alias and
+exclusive physical ranges before use. Scratch starts at 0x10000000 and Frame at 0x11000000.
+The firmware memory query alone cannot prove ownership. The probe checks board revision, ARM RAM and
+QPU enable before accessing the V3D register window. There is no GPU address isolation.
+
+Capture the build SHA-256, firmware revision, boot configuration and raw UART for each cold boot.
+Require eight complete QPU cases followed by clear and copy and the final `VC4: offscreen pixels passed`.
+Any failure parks the CPU with the buffers reserved until reset. The two-second job deadline bounds
+polling on a responsive bus only. Before display integration, validate cache visibility, address ownership,
+repeat submissions, recovery and the cost of staging against CPU scanout on the same board.
+
+References include the [Broadcom VC4 guide](https://docs.broadcom.com/doc/12358545) sections 3, 4 and 7
+and tables 38, 49–51, 55, 57, 65–72, 79 and 87, the [Linux render list](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/vc4/vc4_render_cl.c),
+[BCM2835 peripheral map](https://github.com/torvalds/linux/blob/v6.12/arch/arm/boot/dts/broadcom/bcm2835-common.dtsi)
+and the [firmware QPU request](https://github.com/raspberrypi/userland/blob/master/host_applications/linux/apps/hello_pi/hello_fft/mailbox.c).
+
 ## Pi 5 boot arguments
 
 These are the kext's defaults. Your packed image can already set some, like `malum_sdhci_rw=1`.
