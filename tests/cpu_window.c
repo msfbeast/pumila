@@ -309,7 +309,7 @@ static void desktop(void) {
 
 // ---- half-float images
 enum { PLAIN, HALF_PIXEL, TWICE, TINT, NO_ALPHA, ADD, ALPHA_ONLY, BYTES, KINDS };
-static double in01(_Float16 v) { return v < 0 ? 0 : v <= 1 ? (double)v : 1; } // not a number: 1
+static double in01(_Float16 v) { return signbit(v) ? 0 : v <= 1 ? (double)v : 1; } // not a number: 1, or 0 with a sign
 static long images(void) {
     enum { SW = 37, SH = 25, MEM = SH + 5, DW = 50, DH = 40 };
     static _Float16 s[MEM][SW][4], d[DH][DW][4], was[DH][DW][4];
@@ -422,13 +422,87 @@ static long shadows(void) {
     return n;
 }
 
+// The outline passes drawn by the rasteriser from half floats, against the pixel at a time that brim() checks.
+static long outlines(void) {
+    enum { PW = 96, PH = 60, IW = 120, IH = 84, DW = 144, DH = 90 };
+    static _Float16 p[PH][PW][4], d[DH][DW][4], was[DH][DW][4]; static uint8_t index[2][IH * IW * 8];
+    static const _Float16 odd[] = {-1, 2, 1e-7f, (_Float16)INFINITY, (_Float16)NAN, (_Float16)-NAN, (_Float16)-0.0, .5f, (_Float16)(.5f + 0x1p-11f)};
+    long exact = 0;
+    for (int round = 0; round < 360; ++round) {
+        const int off = 1 + rand() % 12, wide = round % 5 == 4, wild = rand() % 3 == 0, between = round % 7 == 6, w = 40 + rand() % 56, h = 25 + rand() % 35;
+        const int iw = w + 2 * off, ih = h + 2 * off; const NSUInteger pf = wide ? 103 : 63; const size_t unit = wide ? 8 : 4;
+        const float thr = rand() % 4 ? .5f : rand() & 1 ? 0 : -.25f, r = rnd(2, 14);
+        for (int y = 0; y < PH; ++y) for (int x = 0; x < PW; ++x) for (int c = 0; c < 4; ++c) p[y][x][c] = 1; // what lies beside the picture must not show
+        const int full = rand() % 3 == 0; // up to the texture's borders
+        for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+            const double qx = fmax(0, fabs(x + .5 - w / 2.0) - w / 2.0 + 2 + (double)r), qy = fmax(0, fabs(y + .5 - h / 2.0) - h / 2.0 + 2 + (double)r), a = full ? 1 : sat(.5 - (hypot(qx, qy) - (double)r));
+            for (int c = 0; c < 4; ++c) p[y][x][c] = wild && rand() % 200 == 0 ? odd[rand() % 9] : (_Float16)(c == 3 ? a : a * (double)rnd(0, 1));
+        }
+        const MalumBrimImage pic = {(uint8_t *)p, NULL, sizeof p, PW * 8, 0, 0, 115, w, h};
+        const float in[4] = {-(float)off / (float)w, -(float)off / (float)h, (float)(iw - off) / (float)w, (float)(ih - off) / (float)h};
+        uint8_t *const end[2] = {index[0] + sizeof index[0] - (size_t)(iw * ih) * unit, index[1] + sizeof index[1] - (size_t)(iw * ih) * unit}; // nothing after the second
+        const int cut = rand() & 1 ? 9 : 1; const Rect all = {0, 0, iw, ih}, clip = {rand() % cut, rand() % cut, iw - rand() % cut, ih - rand() % cut};
+        const float step = between ? .3f / (float)w : 0, moved[4] = {in[0] + step, in[1], in[2] + step, in[3]};
+        for (int pass = 0; pass < 4; ++pass) {
+            const uint32_t jump = pass == 1 ? (uint32_t)rand() % 40 : 4u >> pass; uint8_t *to = end[pass & 1], *from = end[~pass & 1];
+            const MalumBrimImage idx = {from, NULL, (size_t)(iw * ih) * unit, (size_t)iw * unit, 0, 0, pf, iw, ih};
+            memset(to, 0, (size_t)(iw * ih) * unit);
+            RvRaster k = onto((Image){(void *)to, iw, ih}, pf, unit, clip);
+            k.fs = pass ? RV_FS_BRIM_JUMP : RV_FS_BRIM_INIT; k.brimPicture = pic; k.brimIndex = idx; k.brimStyle.threshold = thr; k.brimStyle.offset = (float)off; k.brimJump = jump;
+            quad(&k, all, pass ? kUnit : moved, moved, 1, 1);
+            for (int y = 0; y < ih; ++y) for (int x = 0; x < iw; ++x) {
+                uint32_t want[2] = {0, 0}, got[2]; const float u = ((float)(x - off) + .5f) / (float)w + step, v = ((float)(y - off) + .5f) / (float)h;
+                if (x < clip.x0 || x >= clip.x1 || y < clip.y0 || y >= clip.y1) ;
+                else if (!pass) malum_brim_init(&pic, thr, u, v, x, y, want);
+                else malum_brim_jump(&idx, &pic, u, v, x, y, jump, (uint32_t)off, thr, want);
+                malum_brim_index(&(MalumBrimImage){to, NULL, 0, (size_t)iw * unit, 0, 0, pf, iw, ih}, x, y, got);
+                CHECK(got[0] == want[0] && got[1] == want[1]);
+            }
+        }
+        for (int y = 0; y < DH; ++y) for (int x = 0; x < DW; ++x) for (int c = 0; c < 4; ++c) d[y][x][c] = (_Float16)rnd(0, 1);
+        memcpy(was, d, sizeof d);
+        const int kind = round % 6, over = rand() % 4 > 0, mx = rand() % 20 - 4, my = rand() % 12 - 4; // kind 1: gain, 2: alpha kept, 3: added
+        const int more = rand() % 3 ? 0 : 12; // beyond the index texture
+        const Rect at = {mx - more, my - more, mx + iw + more, my + ih + more}, part = {rand() % 9, rand() % 9, DW - rand() % 9, DH - rand() % 9};
+        RvRaster k = onto((Image){(void *)d, DW, DH}, 115, 8, part);
+        k.fs = RV_FS_BRIM_OUTLINE; k.brimPicture = pic; k.brimIndex = (MalumBrimImage){end[1], NULL, (size_t)(iw * ih) * unit, (size_t)iw * unit, 0, 0, pf, iw, ih};
+        k.brimStyle = (MalumBrimStyle){.rim = {.1f, .1f, .1f, .3f}, .border = {.2f, .1f, .2f, .3f}, .rim_width = 1, .border_width = rnd(.5f, 3), .border_soft = (float)(rand() & 1), .threshold = thr, .offset = (float)off};
+        k.brimGain = kind == 1 ? .5f : 1; k.wmask = kind == 2 ? 14 : 15; k.blendOn = over; if (kind == 3) k.dRGB = k.dA = 1;
+        for (int i = 0; i < 40 && !wide; ++i) { // rows of any place, also where the index texture ends before the picture
+            const int m = 1 + rand() % 40, px = rand() % (iw + 30) - 20, py = rand() % ih, tx = rand() % (w + 30) - 20, ty = rand() % h; _Float16 row[41][4];
+            malum_brim_outline_row(&k.brimIndex, &pic, &k.brimStyle, px, py, tx, ty, m, (uint8_t *)row, 0);
+            for (int x = 0; x < m; ++x) {
+                float c4[4]; malum_brim_outline_at(&k.brimIndex, &pic, &k.brimStyle, (float)(px + x), (float)py, tx + x, ty, 1, c4);
+                for (int c = 0; c < 4; ++c) CHECK((double)row[x][c] == in01((_Float16)c4[c]));
+            }
+        }
+        const int fast = !wide && !between && kind != 1 && kind != 2 && !(kind == 3 && over);
+        if (wild && !fast) continue; // the way through bytes has no answer to what isn't a number
+        const float ex = (float)more / (float)iw, ey = (float)more / (float)ih, px = (float)more / (float)w, py = (float)more / (float)h;
+        quad(&k, at, (float[]){-ex, -ey, 1 + ex, 1 + ey}, (float[]){moved[0] - px, moved[1] - py, moved[2] + px, moved[3] + py}, 1, 1);
+        for (int y = 0; y < DH; ++y) for (int x = 0; x < DW; ++x) {
+            if (x < at.x0 || x >= at.x1 || y < at.y0 || y >= at.y1 || x < part.x0 || x >= part.x1 || y < part.y0 || y >= part.y1) { CHECK(!memcmp(d[y][x], was[y][x], 8)); continue; }
+            const int ix = x - mx, iy = y - my; float c4[4];
+            malum_brim_outline(&k.brimIndex, &pic, &k.brimStyle, ((float)ix + .5f) / (float)iw, ((float)iy + .5f) / (float)ih, ((float)(ix - off) + .5f) / (float)w + step, ((float)(iy - off) + .5f) / (float)h, k.brimGain, c4);
+            for (int c = 0; c < 4; ++c) {
+                const double src = in01((_Float16)c4[c]), a = in01((_Float16)c4[3]), under = (double)was[y][x][c];
+                const double want = kind == 2 && c == 3 ? under : sat(!over ? src : src + under * (kind == 3 ? 1 : 1 - a));
+                CHECK(fabs((double)d[y][x][c] - want) < (fast ? 7e-4 : .02));
+            }
+            exact += fast;
+        }
+    }
+    CHECK(exact > 100000);
+    return exact;
+}
+
 int main(void) {
     srand(7);
     const long n = brim();
     corner();
     clears();
     desktop();
-    const long m = images(), k = shadows();
-    printf("PASS window steps without a GPU (%ld outline pixels, %ld blended, %ld of shadow)\n", n, m, k);
+    const long m = images(), k = shadows(), o = outlines();
+    printf("PASS window steps without a GPU (%ld + %ld outline pixels, %ld blended, %ld of shadow)\n", n, o, m, k);
     return 0;
 }

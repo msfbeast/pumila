@@ -70,6 +70,12 @@ static int rv_half_shadow_row(const RvRaster *R, uint8_t *dst, int n, const RvVe
     return 1;
 }
 
+/* The picture of an outline pass as rv_texel_row takes it. */
+static int rv_brim_row(const MalumBrimImage *image, int n, float u, float v, float dux, float dvx, long *x, long *y) {
+    const RvTex t = {.w = image->width, .h = image->height, .normalized = 1};
+    return rv_texel_row(&t, n, u, v, dux, dvx, x, y);
+}
+
 /* Rasterise one triangle (window coordinates) into R->dst. */
 static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const RvVert *c) {
     float area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
@@ -198,6 +204,17 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
 
         if (R->fs == RV_FS_BRIM_INIT || R->fs == RV_FS_BRIM_JUMP) {
             const float threshold = R->brimStyle.threshold;
+            uint8_t *first = row + (size_t)px0 * dbpp;
+            long tx, ty;
+            if (R->fs == RV_FS_BRIM_INIT && rv_brim_row(&R->brimPicture, n, u0, v0, du0x, dv0x, &tx, &ty)) {
+                malum_brim_init_row(&R->brimPicture, threshold, tx, ty, px0, py, n, first, R->dstPf);
+                continue;
+            }
+            if (R->fs == RV_FS_BRIM_JUMP && rv_brim_row(&R->brimPicture, n, u1, v1, du1x, dv1x, &tx, &ty)) {
+                malum_brim_jump_row(&R->brimIndex, &R->brimPicture, tx, ty, px0, py, R->brimJump,
+                                    (uint32_t)R->brimStyle.offset, threshold, n, first, R->dstPf);
+                continue;
+            }
             for (int i = 0; i < n; ++i) {
                 uint32_t at[2];
                 const float u = (float)i * du0x + u0, v = (float)i * dv0x + v0;
@@ -381,6 +398,16 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
             }
         }
         if (whiteColor && rv_half_image_row(R, row + (size_t)px0 * dbpp, n, u0, v0, du0x, dv0x)) continue;
+        if (R->fs == RV_FS_BRIM_OUTLINE && R->brimIndex.format == 63 && R->brimPicture.format == 115 &&
+            R->brimGain == 1.0f && rv_half_target(R)) {
+            long ix, iy, tx, ty;
+            if (rv_brim_row(&R->brimIndex, n, u0, v0, du0x, dv0x, &ix, &iy) &&
+                rv_brim_row(&R->brimPicture, n, u1, v1, du1x, dv1x, &tx, &ty)) {
+                malum_brim_outline_row(&R->brimIndex, &R->brimPicture, &R->brimStyle, ix, iy, tx, ty, n,
+                                       row + (size_t)px0 * dbpp, R->blendOn);
+                continue;
+            }
+        }
         if (constColor) {
             const RvVert first = {.u0 = u0, .v0 = v0, .u1 = u1, .v1 = v1};
             const float color[4] = {rv_satf(a->r), rv_satf(a->g), rv_satf(a->b), rv_satf(a->a)};
