@@ -17,6 +17,7 @@
 #include "display_scanout_ring.hpp"
 #include "display_underscan.hpp"
 #include "hvs_plane.hpp"
+#include "v3d_conversion.hpp"
 #include "display_firmware_scanout.hpp"
 #include "hdmi_kms_bcm2712.hpp"
 #include "hdmi_audio_bcm2712.hpp"
@@ -250,6 +251,8 @@ bool dual_swaps_active() noexcept {
 void register_dual_boot_display(bool enabled) noexcept;
 struct MfbUcState;
 IOReturn present_display_swap(MfbUcState *, uint32_t) noexcept;
+bool g_cpu_scanout = false; /* register_framebuffer_display() */
+uint32_t g_client_trace = 0u; /* malum_display_trace=N: log the first N requests of framebuffer clients */
 bool frame_info_sample_locked(DisplayState &) noexcept;
 void frame_info_swap(DisplayState &, const frameinfo::Swap *) noexcept;
 
@@ -290,6 +293,9 @@ constexpr int list_number(bool secondary, uint32_t address) noexcept {
 static_assert(list_number(false, kListBase + kListWords) == 1 && list_number(true, kListBase) == -1);
 
 MmioRegion g_hvs{};
+/* Every use of the HVS starts here. A board whose frames the CPU copies has none, and reading its address there
+ * is fatal. */
+bool map_hvs() noexcept { return !g_cpu_scanout && (g_hvs.valid() || g_hvs.map(kHvs6PhysBase, kHvs6MmioSize)); }
 bool g_hvs_d0 = false;
 platform::UncachedDmaRegion g_kms_fb0{};
 platform::UncachedDmaRegion g_kms_fb0_retired{};
@@ -405,7 +411,7 @@ void load_filter(const DisplayState &d) noexcept {
  * cursor buffer allocated only once). */
 void hvs_cursor_init(DisplayState &d) noexcept {
     if (d.hvs_cursor_ready || d.fb.phys_addr == 0ULL || d.fb.width == 0u || d.fb.height == 0u) return;
-    if (!g_hvs.valid() && !g_hvs.map(kHvs6PhysBase, kHvs6MmioSize)) return;
+    if (!map_hvs()) return;
     const uint32_t ver = g_hvs.rd32(0x00u);
     const uint32_t ver_id = ver & 0xFFu;
     klog("[malum:hvs] SCALER6_VERSION=0x%08x (id=0x%02x %s)\n", ver, ver_id,
@@ -1094,7 +1100,7 @@ bool kms_apply_mode(DisplayState &d, const mbox::EdidTiming &timing,
         return false;
     }
 
-    if (!g_hvs.valid()) (void)g_hvs.map(kHvs6PhysBase, kHvs6MmioSize);
+    (void)map_hvs();
     auto *new_md = reinterpret_cast<IOMemoryDescriptor *>(target_desc);
     kpi_OSObject_retain(reinterpret_cast<const OSObject *>(new_md));
 
@@ -1516,6 +1522,16 @@ IOSurfaceRoot *get_surface_root() noexcept {
 /* Display sleep. The firmware's blanking is not known to reach an output whose mode the driver set, so its
  * lists are emptied as well. (The mode setting turns on the HVS background fill that an empty list needs.) */
 bool set_display_blank(DisplayState &d, bool blank) noexcept {
+    if (g_cpu_scanout) { // black pixels; the next frame draws over them
+        if (!blank || !d.fb_lock) return true;
+        kpi_IOLockLock(d.fb_lock);
+        if (d.fb_pixels) {
+            mem_zero(d.fb_pixels, d.fb_frame_bytes);
+            cpu_cache_clean_inv(d.fb_pixels, d.fb_frame_bytes);
+        }
+        kpi_IOLockUnlock(d.fb_lock);
+        return true;
+    }
     bool listed = false;
     if (d.fb_lock && !(g_display_off & kOffBlankList)) {
         kpi_IOLockLock(d.fb_lock);
@@ -1675,6 +1691,37 @@ void frame_info_presented(DisplayState &d, uint32_t swap, bool ok) noexcept {
     }
 }
 
+/* Copy WindowServer's composited desktop, one surface, to a framebuffer that no hardware composes for us. */
+static void present_cpu(MfbUcState *st, uint32_t sid) noexcept {
+    auto &d = *st->display;
+    auto *root = get_surface_root();
+    if (!root || !d.fb_lock) return;
+    kpi_IOLockLock(d.fb_lock);
+    auto *surface = kpi_IOSurfaceRoot_lookupSurface(root, sid, st->owner);
+    auto *memory = surface ? kpi_IOSurface_getMemoryDescriptor(surface) : nullptr;
+    auto *mapping = memory && d.fb_pixels ? kpi_IOMemoryDescriptor_map(memory, 0) : nullptr;
+    if (mapping) {
+        const uint32_t w = kpi_IOSurface_getWidth(surface), h = kpi_IOSurface_getHeight(surface);
+        const scanout::Image image{reinterpret_cast<const uint8_t *>(kpi_IOMemoryMap_getVirtualAddress(mapping)), w, h,
+                                   kpi_IOSurface_getBytesPerRow(surface), kpi_IOMemoryDescriptor_getLength(memory)};
+        const scanout::Canvas target{d.fb_pixels, d.fb.width, d.fb.height, d.fb.stride};
+        const uint32_t format = kpi_IOSurface_getPixelFormat(surface);
+        const bool ok =
+            format == v3d::kScanoutRgbaHalf
+                ? target.draw_half(image)
+                : format == v3d::kScanoutBgra &&
+                      target.draw(image, {0, 0, static_cast<int32_t>(w), static_cast<int32_t>(h)},
+                                  {0, 0, static_cast<int32_t>(d.fb.width), static_cast<int32_t>(d.fb.height)}, true);
+        if (ok) cpu_cache_clean_inv(d.fb_pixels, d.fb_frame_bytes);
+        if (d.vsync_flips++ < 4u)
+            klog("[malum:display] CPU frame %llu: surface %u %ux%u format=0x%x %s\n",
+                 static_cast<unsigned long long>(d.vsync_flips), sid, w, h, format, ok ? "shown" : "refused");
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(mapping));
+    }
+    if (surface) kpi_OSObject_release(reinterpret_cast<const OSObject *>(surface));
+    kpi_IOLockUnlock(d.fb_lock);
+}
+
 /* Runs with st->lock held. The lock is given up while a desktop frame is presented, which can wait for the
  * GPU and for a free buffer: meanwhile the client can still move the pointer. `ticket` gets the swap's. */
 IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size, uint32_t &ticket) noexcept {
@@ -1730,6 +1777,10 @@ IOReturn handle_swap_submit(MfbUcState *st, const uint32_t *in, uint32_t in_size
             }
             if (ret != kIOReturnSuccess) return ret;
         }
+        if (g_client_trace)
+            klog("[malum:display] swap %u updates=0x%x disabled=0x%x surfaces %u %u %u %u powered=%u\n", ticket,
+                 updates, disabled, sids[0], sids[1], sids[2], sids[3], st->powered ? 1u : 0u);
+        if (g_cpu_scanout && (updates & ~disabled & 1u) && sids[0] && st->powered) present_cpu(st, sids[0]);
         if (!early && (updates & cursor::mask)) move_pointer();
         if ((updates & ~disabled & 1u) && d.fb_lock) place_desktop(d, underscan::swap_destination(in));
         for (uint32_t i = 0; i < 4u; ++i) {
@@ -2197,6 +2248,11 @@ IOReturn mfb_uc_externalMethod(void *self, uint32_t selector, IOExternalMethodAr
     }
 
     kpi_IOLockUnlock(st->lock);
+    if (g_client_trace) {
+        --g_client_trace;
+        klog("[malum:display] client %llx request %u -> 0x%x\n",
+             static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(st->owner) & 0xffffffu), selector, ret);
+    }
     return ret;
 }
 
@@ -2434,7 +2490,7 @@ bool g_boot_scanouts_valid = false;
 
 void capture_boot_hdmi_scanouts(uint32_t primary_port) noexcept {
     if (!g_primary.fb_is_firmware || g_display_count != 2u || primary_port >= 2u ||
-        (!g_hvs.valid() && !g_hvs.map(kHvs6PhysBase, kHvs6MmioSize)) || (g_hvs.rd32(0u) & 0xffu) != 0x53u)
+        (!map_hvs()) || (g_hvs.rd32(0u) & 0xffu) != 0x53u)
         return;
 
     BootHdmiScanout scanouts[2];
@@ -2550,7 +2606,7 @@ bool boot_hdmi_scanout(uint32_t port, BootHdmiScanout &out) noexcept {
         klog("[malum:hdmi-probe] firmware display count unavailable\n");
     }
 
-    if (!g_hvs.valid() && !g_hvs.map(kHvs6PhysBase, kHvs6MmioSize)) return;
+    if (!map_hvs()) return;
     const uint32_t version = g_hvs.rd32(0u) & 0xffu;
     if (version != 0x53u) {
         klog("[malum:hdmi-probe] HVS revision=0x%x, C0 channel probe unavailable\n", version);
@@ -2575,6 +2631,105 @@ bool boot_hdmi_scanout(uint32_t port, BootHdmiScanout &out) noexcept {
         klog("[malum:hdmi-probe] HVS C0 ch%u first plane: addr=0x%llx %ux%u pitch=%u ctl0=0x%08x\n", channel,
              static_cast<unsigned long long>(plane.address), plane.width, plane.height, plane.pitch, ctl0);
     }
+}
+
+/* Registers the service the framebuffers hang off and takes over the screen `vid` describes. */
+static IOService *create_provider(IOService *resources, const PE_Video &vid) noexcept {
+    void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
+    if (!g_prov_meta.init("MalumPi5Display", &kpi_gMetaClass_IOService, kProvInstanceSize, alloc_null)) {
+        if (mod) kpi_OSMetaClass_postModLoad(mod);
+        klog("[malum:display] failed to init MalumPi5Display OSMetaClass\n");
+        return nullptr;
+    }
+    if (mod) kpi_OSMetaClass_postModLoad(mod);
+
+    g_prov_vptr = clone_vtable(kpi_vtable_IOService, kpi::kVtableSlotsIOService);
+    g_prov_instance = kpi_IOMallocData(kProvInstanceSize);
+    if (!g_prov_vptr || !g_prov_instance) return nullptr;
+
+    mem_zero(g_prov_instance, kProvInstanceSize);
+    set_vslot(g_prov_vptr, kpi::kSlotDtorD1, dtor_noop);
+    set_vslot(g_prov_vptr, kpi::kSlotDtorD0, dtor_noop);
+    set_vslot(g_prov_vptr, kpi::kSlotGetMetaClass, prov_getMetaClass);
+
+    auto *prov = static_cast<IOService *>(g_prov_instance);
+    kpi_IOService_ctor(prov, g_prov_meta.as_meta());
+    install_vptr(prov, g_prov_vptr);
+    kpi_OSMetaClass_instanceConstructed(g_prov_meta.as_meta());
+
+    if (!kpi_IOService_init(prov, nullptr)) {
+        g_prov_instance = nullptr;
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(prov));
+        return nullptr;
+    }
+    kpi_IORegistryEntry_setName(prov, "MalumPi5Display", nullptr);
+    kpi_IORegistryEntry_setPropStr(prov, "IOClass", "MalumPi5Display");
+    kpi_IORegistryEntry_setPropStr(prov, "device_type", "display");
+    kpi_IORegistryEntry_setPropU64(prov, "AAPL,boot-display", 1ULL, 32u);
+    kpi_IORegistryEntry_setPropU64(prov, "width", vid.v_width, 32u);
+    kpi_IORegistryEntry_setPropU64(prov, "height", vid.v_height, 32u);
+    kpi_IORegistryEntry_setPropU64(prov, "stride", vid.v_rowBytes, 32u);
+
+    const bool attached = resources && kpi_IOService_attach(prov, resources);
+    if (!attached || !kpi_IOService_start(prov, resources)) {
+        if (attached) kpi_IOService_detach(prov, resources);
+        g_prov_instance = nullptr;
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(prov));
+        return nullptr;
+    }
+    kpi_IOService_registerService(prov, 0u);
+
+    g_primary.fb.phys_addr = static_cast<uint64_t>(vid.v_baseAddr);
+    g_primary.fb.width = static_cast<uint32_t>(vid.v_width);
+    g_primary.fb.height = static_cast<uint32_t>(vid.v_height);
+    g_primary.fb.stride = static_cast<uint32_t>(vid.v_rowBytes);
+    g_primary.fb.size = static_cast<uint32_t>(vid.v_length ? vid.v_length : (vid.v_rowBytes * vid.v_height));
+    g_primary.fb_md = kpi_IOMemoryDescriptor_withPhysicalAddress(g_primary.fb.phys_addr, g_primary.fb.size,
+                                                                 kIODirectionInOut);
+    return prov;
+}
+
+/* Attach Apple's built-in IOBootFramebuffer. */
+static void attach_boot_framebuffer(IOService *prov, const PE_Video &vid) noexcept {
+    IOService *fb = kpi_IOBootFramebuffer_alloc(&kpi_gMetaClass_IOBootFramebuffer);
+    if (fb && kpi_IOService_init(fb, nullptr) && kpi_IOService_attach(fb, prov)) {
+        int32_t score = 0;
+        if (kpi_IOBootFramebuffer_probe(fb, prov, &score) && vcall<bool>(fb, kpi::kSlotStart, prov)) {
+            kpi_IOService_registerService(fb, 0u);
+            g_boot_fb = fb;
+            klog("[malum:display] ONLINE! IOBootFramebuffer attached to %lux%lu HDMI/fallback FB @ 0x%llx!\n",
+                 vid.v_width, vid.v_height, static_cast<unsigned long long>(g_primary.fb.phys_addr));
+        } else {
+            kpi_OSObject_release(reinterpret_cast<const OSObject *>(fb));
+        }
+    }
+}
+
+/* A board with a framebuffer from its firmware and nothing else this driver knows, such as the Raspberry Pi 3: no
+ * mailbox, HVS, HDMI or V3D register is touched. present_cpu() copies WindowServer's frames to the screen. */
+bool register_framebuffer_display() noexcept {
+    if (g_boot_fb || g_prov_instance) return true;
+    IOService *resources = kpi_IOService_getResourceService();
+    IOService *platform = kpi_IOService_getPlatform();
+    PE_Video vid{};
+    if (!platform || kpi_IOPlatformExpert_getConsoleInfo(platform, &vid) != kIOReturnSuccess || !vid.v_baseAddr ||
+        vid.v_depth != 32ul || !vid.v_width || !vid.v_height || vid.v_rowBytes < vid.v_width * 4ul) {
+        klog("[malum:display] no usable firmware framebuffer\n");
+        return false;
+    }
+    vid.v_baseAddr &= ~1ul; /* bit 0 marks a physical address */
+    g_cpu_scanout = true;
+    (void)kpi_PE_parse_boot_argn("malum_display_trace", &g_client_trace, sizeof(g_client_trace));
+    g_display_count = 1u;
+    g_primary.fb_frame_bytes = static_cast<uint32_t>(vid.v_rowBytes * vid.v_height);
+    g_primary.fb_is_firmware = true;
+    g_primary.fixed_timing = true; // no mode setting
+    g_primary.digital_out_state = 1u;
+    IOService *prov = create_provider(resources, vid);
+    if (!prov) return false;
+    register_mobile_framebuffer(prov);
+    attach_boot_framebuffer(prov, vid);
+    return g_primary.mfb_instance != nullptr || g_boot_fb != nullptr;
 }
 
 bool register_display() noexcept {
@@ -2716,57 +2871,8 @@ bool register_display() noexcept {
         return false;
     }
 
-    void *mod = kpi_OSMetaClass_preModLoad("com.apple.driver.FairPlayIOKit");
-    if (!g_prov_meta.init("MalumPi5Display", &kpi_gMetaClass_IOService, kProvInstanceSize, alloc_null)) {
-        if (mod) kpi_OSMetaClass_postModLoad(mod);
-        klog("[malum:display] failed to init MalumPi5Display OSMetaClass\n");
-        return false;
-    }
-    if (mod) kpi_OSMetaClass_postModLoad(mod);
-
-    g_prov_vptr = clone_vtable(kpi_vtable_IOService, kpi::kVtableSlotsIOService);
-    g_prov_instance = kpi_IOMallocData(kProvInstanceSize);
-    if (!g_prov_vptr || !g_prov_instance) return false;
-
-    mem_zero(g_prov_instance, kProvInstanceSize);
-    set_vslot(g_prov_vptr, kpi::kSlotDtorD1, dtor_noop);
-    set_vslot(g_prov_vptr, kpi::kSlotDtorD0, dtor_noop);
-    set_vslot(g_prov_vptr, kpi::kSlotGetMetaClass, prov_getMetaClass);
-
-    auto *prov = static_cast<IOService *>(g_prov_instance);
-    kpi_IOService_ctor(prov, g_prov_meta.as_meta());
-    install_vptr(prov, g_prov_vptr);
-    kpi_OSMetaClass_instanceConstructed(g_prov_meta.as_meta());
-
-    if (!kpi_IOService_init(prov, nullptr)) {
-        g_prov_instance = nullptr;
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(prov));
-        return false;
-    }
-    kpi_IORegistryEntry_setName(prov, "MalumPi5Display", nullptr);
-    kpi_IORegistryEntry_setPropStr(prov, "IOClass", "MalumPi5Display");
-    kpi_IORegistryEntry_setPropStr(prov, "device_type", "display");
-    kpi_IORegistryEntry_setPropU64(prov, "AAPL,boot-display", 1ULL, 32u);
-    kpi_IORegistryEntry_setPropU64(prov, "width", vid.v_width, 32u);
-    kpi_IORegistryEntry_setPropU64(prov, "height", vid.v_height, 32u);
-    kpi_IORegistryEntry_setPropU64(prov, "stride", vid.v_rowBytes, 32u);
-
-    const bool attached = resources && kpi_IOService_attach(prov, resources);
-    if (!attached || !kpi_IOService_start(prov, resources)) {
-        if (attached) kpi_IOService_detach(prov, resources);
-        g_prov_instance = nullptr;
-        kpi_OSObject_release(reinterpret_cast<const OSObject *>(prov));
-        return false;
-    }
-    kpi_IOService_registerService(prov, 0u);
-
-    g_primary.fb.phys_addr = static_cast<uint64_t>(vid.v_baseAddr);
-    g_primary.fb.width = static_cast<uint32_t>(vid.v_width);
-    g_primary.fb.height = static_cast<uint32_t>(vid.v_height);
-    g_primary.fb.stride = static_cast<uint32_t>(vid.v_rowBytes);
-    g_primary.fb.size = static_cast<uint32_t>(vid.v_length ? vid.v_length : (vid.v_rowBytes * vid.v_height));
-    g_primary.fb_md = kpi_IOMemoryDescriptor_withPhysicalAddress(g_primary.fb.phys_addr, g_primary.fb.size,
-                                                                 kIODirectionInOut);
+    IOService *prov = create_provider(resources, vid);
+    if (!prov) return false;
 
     g_primary.port = ddc_port;
     g_primary.firmware_index = 0u;
@@ -3057,19 +3163,7 @@ bool register_display() noexcept {
 
     register_dual_boot_display(dual_en == 1u);
 
-    /* Also attach Apple's built-in IOBootFramebuffer */
-    IOService *fb = kpi_IOBootFramebuffer_alloc(&kpi_gMetaClass_IOBootFramebuffer);
-    if (fb && kpi_IOService_init(fb, nullptr) && kpi_IOService_attach(fb, prov)) {
-        int32_t score = 0;
-        if (kpi_IOBootFramebuffer_probe(fb, prov, &score) && vcall<bool>(fb, kpi::kSlotStart, prov)) {
-            kpi_IOService_registerService(fb, 0u);
-            g_boot_fb = fb;
-            klog("[malum:display] ONLINE! IOBootFramebuffer attached to %lux%lu HDMI/fallback FB @ 0x%llx!\n",
-                 vid.v_width, vid.v_height, static_cast<unsigned long long>(g_primary.fb.phys_addr));
-        } else {
-            kpi_OSObject_release(reinterpret_cast<const OSObject *>(fb));
-        }
-    }
+    attach_boot_framebuffer(prov, vid);
     /* Share the boot EDID before the hot-plug thread starts owning the DDC bus. */
     if (g_primary.fb_is_firmware && g_primary.has_edid && edid_src[0] == 'd' && g_hvs.valid() &&
         malum::hdmi_audio::enabled()) {
@@ -3945,7 +4039,7 @@ namespace {
 bool secondary_cursor_slots_free() noexcept {
     constexpr uint32_t first = list_base(true);
     constexpr uint32_t end = filter_address(true) + hvs::filter_words;
-    if (!g_hvs.valid() && !g_hvs.map(kHvs6PhysBase, kHvs6MmioSize)) return false;
+    if (!map_hvs()) return false;
     const uint32_t revision = g_hvs.rd32(0u) & 0xffu;
     if (revision != 0x53u && revision != 0x54u) return false;
     g_hvs_d0 = revision == 0x54u;
@@ -4390,7 +4484,7 @@ bool hp_switch_fb(const mbox::FramebufferInfo &fbi) noexcept {
  * enabled channel whose status is disabled and frozen.) Only the verified C0/D0 layouts are
  * read; otherwise the answer is "running" and nothing changes. */
 bool hvs_output_running() noexcept {
-    if (!g_hvs.valid() && !g_hvs.map(kHvs6PhysBase, kHvs6MmioSize)) return true;
+    if (!map_hvs()) return true;
     const uint32_t vid = g_hvs.rd32(0x00u) & 0xFFu;
     if (vid != 0x53u && vid != 0x54u) return true;
     g_hvs_d0 = (vid == 0x54u);

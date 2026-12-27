@@ -16,23 +16,11 @@
 extern void uart_puts_raw(const char *s);
 extern void uart_hex_raw(uint64_t v);
 
-static uint64_t ticks(void) {
-    uint64_t t = 0;
-    __asm__ volatile("isb\nmrs %0, cntpct_el0" : "=r"(t));
-    return t;
-}
-
-static uint64_t ticks_in_ms(uint64_t ms) {
-    uint64_t f = 0;
-    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
-    return f / 1000u * ms;
-}
-
 /* Wait until (reg & mask) == 0, for at most 100 ms. Returns 1 on success. */
 static int wait_clear(volatile uint32_t *reg, uint32_t mask) {
-    const uint64_t end = ticks() + ticks_in_ms(100);
+    const uint64_t end = bcm_ticks() + bcm_ticks_in_ms(100);
     while (*reg & mask) {
-        if (ticks() > end) return 0;
+        if (bcm_ticks() > end) return 0;
     }
     return 1;
 }
@@ -68,6 +56,11 @@ static int vc_property(uint32_t tag, uint32_t v0, uint32_t v1, uint32_t out[2]) 
     return 1;
 }
 
+uint32_t bcm_clock_rate(uint32_t id) {
+    uint32_t r[2] = {0u, 0u};
+    return vc_property(0x00030002u, id, 0u, r) ? r[1] : 0u;
+}
+
 static uint32_t board_revision(void) {
     uint32_t r[2] = {0u, 0u};
     return vc_property(0x00010002u, 0u, 0u, r) ? r[0] : 0u;
@@ -81,7 +74,7 @@ void bcm_led_blink(uint32_t times, uint32_t half_period_ms) {
         const uint32_t on = ~i & 1u;
         if (plus) GPIO(on ? 0x1c : 0x28) = 1u << 29;
         else (void)vc_property(0x00038041u, 130u, on, r);
-        for (uint64_t t = ticks(); ticks() - t < ticks_in_ms(half_period_ms);) {}
+        for (uint64_t t = bcm_ticks(); bcm_ticks() - t < bcm_ticks_in_ms(half_period_ms);) {}
     }
 }
 
@@ -97,11 +90,11 @@ void bcm_uart_init(void) {
     GPIO(0x0c) &= ~((7u << 6) | (7u << 9));
     GPIO(0x04) = (GPIO(0x04) & ~((7u << 12) | (7u << 15))) | (4u << 12) | (4u << 15); /* ALT0 */
     /* Pull up both, so that an unconnected RX does not read as a stream of breaks. */
-    const uint64_t settle = ticks_in_ms(1);
+    const uint64_t settle = bcm_ticks_in_ms(1);
     GPIO(0x94) = 2u;
-    for (uint64_t t = ticks(); ticks() - t < settle;) {}
+    for (uint64_t t = bcm_ticks(); bcm_ticks() - t < settle;) {}
     GPIO(0x98) = (1u << 14) | (1u << 15);
-    for (uint64_t t = ticks(); ticks() - t < settle;) {}
+    for (uint64_t t = bcm_ticks(); bcm_ticks() - t < settle;) {}
     GPIO(0x94) = 0u;
     GPIO(0x98) = 0u;
 
@@ -277,7 +270,7 @@ void bcm_hardware_test(uint64_t mem_end) {
     for (;;) {
         bcm_led_blink(1u, 1500u);
         bcm_led_blink(code, 300u);
-        for (uint64_t t = ticks(); ticks() - t < ticks_in_ms(1500u);) {}
+        for (uint64_t t = bcm_ticks(); bcm_ticks() - t < bcm_ticks_in_ms(1500u);) {}
     }
 }
 #else

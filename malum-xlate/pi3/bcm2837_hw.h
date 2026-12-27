@@ -4,6 +4,21 @@
 
 #include <stdint.h>
 
+static inline uint64_t bcm_ticks(void) {
+    uint64_t t = 0;
+    __asm__ volatile("isb\nmrs %0, cntpct_el0" : "=r"(t));
+    return t;
+}
+
+static inline uint64_t bcm_ticks_in_ms(uint64_t ms) {
+    uint64_t f = 0;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(f));
+    return f / 1000u * ms;
+}
+
+/* The rate of a firmware clock in Hz, or 0. Call with the EL2 MMU off. */
+uint32_t bcm_clock_rate(uint32_t id);
+
 /* Route the PL011 to GPIO 14/15 (header pins 8 and 10) at 115200 8N1. Call before the EL2 MMU is on. */
 void bcm_uart_init(void);
 

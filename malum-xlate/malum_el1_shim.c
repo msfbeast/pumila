@@ -15,6 +15,8 @@
 #ifdef MALUM_PI3
 #define MALUM_PI3_CRYPTO_EL0
 #include "pi3/crypto_common.h"
+#define MALUM_PI3_SIMD_EL0
+#include "pi3/simd_ext.h"
 #include "pi3/lse_common.h"
 #endif
 
@@ -548,6 +550,10 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
 
 #ifdef MALUM_PI3
     if (pi3_crypto_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED; /* AES, SHA-1, SHA-256, PMULL */
+    /* FEAT_DotProd, FEAT_RDM, FEAT_FP16, with the ones that follow in the same 4 KiB */
+    if (pi3_simd_run_emulate(ss, (const volatile uint32_t *)kva, (uint32_t)(0x1000ULL - (pc & 0xfffULL)) / 4u) ==
+        SHIM_HANDLED)
+        return SHIM_HANDLED;
 
     /* 5. FEAT_LSE (ARMv8.1-A atomics) for Cortex-A53 EL0: CASP, CAS, SWP, LDADD..LDUMIN.
      *    Note: uses el0_resolve(..., write=1) so COW/faults/permissions run before touching RAM. */
@@ -563,6 +569,9 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
             int rc = el0_resolve(ss, addr, reg_bytes * 2u, 1, kvap, &len0);
             if (rc != 0) return rc;
             uint64_t old0 = 0, old1 = 0;
+#ifdef MALUM_PI3_SMP
+            if (len0 < reg_bytes * 2u || (kvap[0] & (reg_bytes * 2u - 1u))) return SHIM_UNHANDLED;
+#endif
             pi3_lse_casp_split((volatile void *)kvap[0], (volatile void *)kvap[1], len0, reg_bytes,
                                get_reg(ss, rs), get_reg(ss, rs + 1u),
                                get_reg(ss, rt), get_reg(ss, rt + 1u), &old0, &old1);
@@ -581,6 +590,9 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         uint32_t len0 = 0;
         int rc = el0_resolve(ss, get_reg_sp(ss, rn), bytes, 1, kvap, &len0);
         if (rc != 0) return rc;
+#ifdef MALUM_PI3_SMP
+        if (len0 < bytes || (kvap[0] & (bytes - 1u))) return SHIM_UNHANDLED;
+#endif
         uint64_t old_v = pi3_lse_cas_split((volatile void *)kvap[0], (volatile void *)kvap[1], len0, bytes,
                                            get_reg(ss, rs), get_reg(ss, rt));
         set_reg(ss, rs, old_v);
@@ -597,6 +609,9 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         uint32_t len0 = 0;
         int rc = el0_resolve(ss, get_reg_sp(ss, rn), bytes, 1, kvap, &len0);
         if (rc != 0) return rc;
+#ifdef MALUM_PI3_SMP
+        if (len0 < bytes || (kvap[0] & (bytes - 1u))) return SHIM_UNHANDLED;
+#endif
         uint64_t old_v = pi3_lse_rmw_split((volatile void *)kvap[0], (volatile void *)kvap[1], len0, bytes,
                                            opc, get_reg(ss, rs));
         set_reg(ss, rt, old_v);

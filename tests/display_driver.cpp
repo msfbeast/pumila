@@ -3,7 +3,9 @@
 //   - malum-kext/display_scanout.hpp
 //   - malum-kext/display_modes.hpp
 
+#include <algorithm>
 #include <climits>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -509,6 +511,34 @@ void test_notify_table_locking() {
     CHECK(!uaf_detected.load(std::memory_order_acquire));
 }
 
+void test_half_float_frames() {
+    for (uint32_t h = 0; h < 0x10000u; ++h) {
+        const uint32_t e = (h >> 10) & 31u, m = h & 0x3ffu;
+        double v = e == 31u ? (m ? 0.0 : 1.0) : e ? std::ldexp(1024.0 + m, int(e) - 25) : std::ldexp(double(m), -24);
+        if (h & 0x8000u) v = 0.0;
+        CHECK(scanout::half_to_byte(h) == uint32_t(std::lround(std::min(v, 1.0) * 255.0)));
+    }
+    CHECK(scanout::half_to_bgra(0x3c00000038003c00ULL) == 0xffff8000u); // red 1, green 0.5, blue 0
+
+    alignas(8) uint64_t src[3 * 2]{};
+    src[0] = src[1] = 0x3c00u;                 // red red | -
+    src[3] = 0x3c0000000000ULL;                // blue
+    src[4] = 0x3c000000ULL;                    // green
+    alignas(8) uint32_t out[4 * 4 + 1];
+    out[16] = 0x12345678u;
+    const scanout::Canvas canvas{reinterpret_cast<uint8_t *>(out), 4u, 4u, 16u};
+    scanout::Image img{reinterpret_cast<const uint8_t *>(src), 2u, 2u, 24u, sizeof(src)};
+    CHECK(canvas.draw_half(img)); // twice the size
+    CHECK(out[0] == 0xffff0000u && out[3] == 0xffff0000u && out[7] == 0xffff0000u);
+    CHECK(out[8] == 0xff0000ffu && out[9] == 0xff0000ffu && out[10] == 0xff00ff00u && out[15] == 0xff00ff00u);
+    CHECK(out[16] == 0x12345678u);
+    img.bytes = 47u;
+    CHECK(!canvas.draw_half(img)); // more than the surface holds
+    img.bytes = sizeof(src);
+    img.width = 4u;
+    CHECK(!canvas.draw_half(img)); // rows wider than the pitch
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: %s <case>\n", argv[0]);
@@ -523,6 +553,8 @@ int main(int argc, char **argv) {
         test_hotplug_modes_and_notify();
     } else if (std::strcmp(c, "scanout_and_cursor") == 0) {
         test_scanout_and_cursor();
+    } else if (std::strcmp(c, "half_float_frames") == 0) {
+        test_half_float_frames();
     } else if (std::strcmp(c, "scanout_front_plane") == 0) {
         test_scanout_front_plane();
     } else if (std::strcmp(c, "display_modes_hidpi") == 0) {

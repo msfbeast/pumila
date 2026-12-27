@@ -161,6 +161,13 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
     if (!s_initialized) {
         s_initialized = true;
         int is_pi5 = 0;
+        int is_pi3 = 0;
+        if (kpi_PE_parse_boot_argn("malum_pi3", &is_pi3, sizeof(is_pi3)) && is_pi3 == 1) {
+            const bool ok = malum::display::register_framebuffer_display();
+            malum::klog("[MALUM-PI3] display %s\n", ok ? "registered" : "not registered");
+            const bool metal = malum::v3d_svc::register_cpu_service();
+            malum::klog("[MALUM-PI3] CPU Metal device %s\n", metal ? "registered" : "not registered");
+        }
         if (kpi_PE_parse_boot_argn("malum_pi5", &is_pi5, sizeof(is_pi5)) && is_pi5 == 1) {
             s_pi5_active = true;
             auto elapsed_ms = [](uint64_t t0) noexcept -> uint32_t {

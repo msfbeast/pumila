@@ -6,6 +6,7 @@
 #include "shadow_mmu.h"
 
 void vgic_init(void);
+void vgic_init_cpu(void);
 int vgic_handle_mmio(TrapFrame *tf, uint64_t ipa, uint64_t esr);
 void vgic_handle_phys_irq(void);
 void vgic_sync_hcr_vi(void);

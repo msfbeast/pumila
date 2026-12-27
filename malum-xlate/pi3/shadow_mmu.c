@@ -8,7 +8,7 @@
  * live guest PT pages in Stage-2 so guest PTE updates stay synchronized before EL1 uses them.
  */
 #include "shadow_mmu.h"
-#include "pi3_layout.h"
+#include "smp.h"
 #include "lse_common.h"
 #include "bcm2837_hw.h"
 
@@ -45,6 +45,7 @@ typedef struct {
 typedef struct {
     uint64_t guest_pa;    /* 16 KiB aligned guest root PA (bits [47:14]) */
     uint64_t shadow_l0;   /* 4 KiB aligned hardware L0 PA */
+    uint32_t last_used;   /* g_root_clock when it was last loaded */
     uint8_t is_ttbr1;
     uint8_t valid;
 } ShadowRoot;
@@ -52,17 +53,21 @@ typedef struct {
 static volatile GuestPtMeta *const g_pt_meta = (volatile GuestPtMeta *)PT_META_PA;
 static ShadowRoot g_roots[MAX_SHADOW_ROOTS];
 static uint32_t g_root_count = 0;
+static uint32_t g_root_clock = 0;
+static uint32_t g_busy_slot = MAX_SHADOW_ROOTS; /* the root whose shadow is being changed */
 static uint64_t g_pool_next = SHADOW_POOL_PA;
 static uint64_t g_free_head = 0;   /* freed shadow pages, linked through their first word */
-static int g_free_needs_tlbi = 0;  /* a freed page may still be in the TLB's walk cache */
+static int g_free_needs_tlbi = 0;  /* a freed page or a removed block may still be in the TLB */
 
-/* Single-CPU state (easily expanded to [PI3_MAX_CPUS] when SMP is enabled) */
-static uint64_t g_guest_tcr = 0;
-static uint64_t g_guest_ttbr0 = 0;
-static uint64_t g_guest_ttbr1 = 0;
-static uint64_t g_guest_sctlr = 0x30d00800ULL;
-static uint64_t g_shadow_ttbr0 = 0;
-static uint64_t g_shadow_ttbr1 = 0;
+/* EL2 traps hold translation_lock from the guest store through the
+ * broadcast TLBI. g_busy_slot belongs to that transaction. */
+static unsigned translation_lock;
+typedef struct {
+    uint64_t guest_ttbr0, guest_ttbr1, guest_sctlr;
+    uint64_t shadow_ttbr0, shadow_ttbr1;
+} AddressSpace;
+static AddressSpace spaces[PI3_CPUS];
+#define current_space spaces[cpu_index()]
 
 /* Pending software-step state when a Stage-2 PT fault isn't a simple 64-bit STR */
 typedef struct {
@@ -75,7 +80,8 @@ typedef struct {
     uint64_t saved_spsr_mask;
 } StepState;
 
-static StepState g_step;
+static StepState steps[PI3_CPUS];
+#define g_step steps[cpu_index()]
 
 extern void uart_puts_raw(const char *s);
 extern void uart_hex_raw(uint64_t v);
@@ -89,22 +95,33 @@ static void zero_4k(uint64_t pa) {
     for (uint32_t i = 0; i < 512u; ++i) p[i] = 0ULL;
 }
 
+static int evict_root(void);
+
+static void flush_all_cpus(void) {
+    __asm__ volatile("dsb ish\ntlbi vmalle1is\ndsb ish\nisb" ::: "memory");
+}
+
+static void flush_removed(void) {
+    if (g_free_needs_tlbi) flush_all_cpus();
+    g_free_needs_tlbi = 0;
+}
+
 static uint64_t alloc_shadow_4k(void) {
+    if (!g_free_head && g_pool_next + 0x1000ULL > SHADOW_POOL_END) (void)evict_root();
     uint64_t pa = g_free_head;
     if (pa) {
-        if (g_free_needs_tlbi) {
-            __asm__ volatile("dsb ish\ntlbi vmalle1is\ndsb ish\nisb" ::: "memory");
-            g_free_needs_tlbi = 0;
-        }
+        flush_removed();
         g_free_head = *(volatile uint64_t *)pa;
     } else {
         if (g_pool_next + 0x1000ULL > SHADOW_POOL_END) {
             bcm_screen_alert();
+            ++pi3_stats.cpu[cpu_index()].faults;
             uart_puts_raw("[SHADOW-MMU] OUT OF SHADOW PT POOL!\n");
             for (;;) __asm__ volatile("wfe");
         }
         pa = g_pool_next;
         g_pool_next += 0x1000ULL;
+        pi3_stats.shadow_bytes = g_pool_next - SHADOW_POOL_PA;
     }
     zero_4k(pa);
     return pa;
@@ -116,6 +133,7 @@ static void shadow_free_entry(uint64_t *parent, uint32_t idx, uint32_t level) {
     if (e == 0ULL) return;
     parent[idx] = 0ULL;
     dcache_clean_line(&parent[idx]);
+    g_free_needs_tlbi = 1;
     if ((e & 3ULL) != 3ULL) return; /* a 2 MiB block */
     uint64_t *child = (uint64_t *)(e & 0x0000fffffffff000ULL);
     if (level < 3u) {
@@ -123,7 +141,6 @@ static void shadow_free_entry(uint64_t *parent, uint32_t idx, uint32_t level) {
     }
     child[0] = g_free_head;
     g_free_head = (uint64_t)child;
-    g_free_needs_tlbi = 1;
 }
 
 static inline uint64_t *s2_pte_ptr(uint64_t ipa) {
@@ -143,11 +160,22 @@ static void s2_set_16k_ap(uint64_t pa16k, uint64_t s2ap) {
         dcache_clean_line(pte);
     }
     __asm__ volatile("dsb ish" ::: "memory");
+    /* Writable again: a CPU that still has the old entry faults once and drops it in s2_make_writable(). */
+    if (s2ap == 3ULL) return;
     for (uint64_t off = 0; off < 0x4000ULL; off += 0x1000ULL) {
         uint64_t ipa_shifted = (pa16k + off) >> 12;
         __asm__ volatile("tlbi ipas2e1is, %0" :: "r"(ipa_shifted) : "memory");
     }
     __asm__ volatile("dsb ish\ntlbI vmalle1is\ndsb ish\nisb" ::: "memory");
+}
+
+/* After a fault on a page that needs no protection. The page may be writable already, with a stale entry here. */
+static void s2_make_writable(uint64_t pa4k) {
+    uint64_t *pte = s2_pte_ptr(pa4k);
+    if (!pte || (*pte & 3ULL) == 0ULL) return;
+    *pte |= 3ULL << 6;
+    dcache_clean_line(pte);
+    __asm__ volatile("dsb ish\ntlbi ipas2e1, %0\ndsb nsh\ntlbi vmalle1\ndsb nsh\nisb" :: "r"(pa4k >> 12) : "memory");
 }
 
 static void s2_set_4k_ap(uint64_t pa4k, uint64_t s2ap) {
@@ -257,13 +285,34 @@ static int pt_linked(uint32_t slot, uint64_t pt_pa, uint8_t role, uint32_t va_hi
 }
 
 static int root_is_current(uint64_t guest_pa) {
-    return guest_pa == (g_guest_ttbr0 & 0x0000ffffffffc000ULL) || guest_pa == (g_guest_ttbr1 & 0x0000ffffffffc000ULL);
+    for (unsigned c = 0; c < PI3_CPUS; ++c) {
+        if (guest_pa == (spaces[c].guest_ttbr0 & 0x0000ffffffffc000ULL) ||
+            guest_pa == (spaces[c].guest_ttbr1 & 0x0000ffffffffc000ULL)) return 1;
+    }
+    return 0;
 }
 
 static void release_root(uint32_t slot) {
     uint64_t root = g_roots[slot].shadow_l0 | 3ULL;
     g_roots[slot].valid = 0;
     shadow_free_entry(&root, 0u, 0u);
+}
+
+/* Out of room: drop the shadow of the address space that has been unused for longest. The next TTBR write that loads
+ * it builds it again. Never the ones in use, by the guest or still in the hardware, nor the one being changed. */
+static int evict_root(void) {
+    const uint64_t in_hw0 = current_space.shadow_ttbr0 & 0x0000fffffffff000ULL, in_hw1 = current_space.shadow_ttbr1 & 0x0000fffffffff000ULL;
+    uint32_t oldest = MAX_SHADOW_ROOTS;
+    for (uint32_t i = 0; i < g_root_count; ++i) {
+        const ShadowRoot *r = &g_roots[i];
+        if (!r->valid || r->is_ttbr1 || i == g_busy_slot || root_is_current(r->guest_pa)) continue;
+        if (r->shadow_l0 == in_hw0 || r->shadow_l0 == in_hw1) continue;
+        if (oldest == MAX_SHADOW_ROOTS || r->last_used < g_roots[oldest].last_used) oldest = i;
+    }
+    if (oldest == MAX_SHADOW_ROOTS) return 0;
+    ++pi3_stats.evictions;
+    release_root(oldest);
+    return 1;
 }
 
 /* Is the tracked page still a page table? Nothing tells us when the guest frees one, so look for a link to it.
@@ -303,6 +352,7 @@ static void register_guest_pt(uint64_t pt_pa, uint8_t role, uint8_t root_slot, u
     if (tracked && pt_is_live(pt_pa)) {
         if (m->role != role || m->va_hi36 != va_hi36) {
             bcm_screen_alert();
+            ++pi3_stats.cpu[cpu_index()].faults;
             uart_puts_raw("[SHADOW-MMU] PAGE TABLE LINKED AT TWO ADDRESSES! pa=");
             uart_hex_raw(pt_pa);
             uart_puts_raw("\n");
@@ -319,6 +369,7 @@ static void register_guest_pt(uint64_t pt_pa, uint8_t role, uint8_t root_slot, u
 }
 
 static void sync_guest_l3_entry(uint8_t root_slot, uint64_t va_32m_base, uint32_t l3_idx, uint64_t g_pte) {
+    g_busy_slot = root_slot;
     uint64_t l0_pa = g_roots[root_slot].shadow_l0;
     uint64_t va_16k = va_32m_base | ((uint64_t)l3_idx << 14);
     if ((g_pte & 3ULL) == 3ULL) {
@@ -358,6 +409,7 @@ static void sync_guest_l3_table(uint8_t root_slot, uint64_t l3_pa, uint64_t va_3
 }
 
 static void sync_guest_l2_entry(uint8_t root_slot, uint64_t va_64g_base, uint32_t l2_idx, uint64_t g_pte) {
+    g_busy_slot = root_slot;
     uint64_t l0_pa = g_roots[root_slot].shadow_l0;
     uint64_t va_32m = va_64g_base | ((uint64_t)l2_idx << 25);
     uint64_t kind = g_pte & 3ULL;
@@ -399,14 +451,21 @@ static uint64_t shadow_root_for_guest(uint64_t guest_ttbr, uint8_t is_ttbr1) {
 
     for (uint32_t i = 0; i < g_root_count; ++i) {
         if (g_roots[i].valid && g_roots[i].guest_pa == root_pa && g_roots[i].is_ttbr1 == is_ttbr1) {
+            g_roots[i].last_used = ++g_root_clock;
+            ++pi3_stats.root_loads;
             return (guest_ttbr & 0xffff000000000000ULL) | g_roots[i].shadow_l0;
         }
     }
 
+    g_busy_slot = MAX_SHADOW_ROOTS; /* none yet */
     uint32_t free_slot = 0;
     while (free_slot < g_root_count && g_roots[free_slot].valid) ++free_slot;
+    if (free_slot >= MAX_SHADOW_ROOTS && evict_root()) {
+        for (free_slot = 0; g_roots[free_slot].valid; ++free_slot) {}
+    }
     if (free_slot >= MAX_SHADOW_ROOTS) {
         bcm_screen_alert();
+        ++pi3_stats.cpu[cpu_index()].faults;
         uart_puts_raw("[SHADOW-MMU] OUT OF SHADOW ROOTS!\n");
         for (;;) __asm__ volatile("wfe");
     }
@@ -417,6 +476,9 @@ static uint64_t shadow_root_for_guest(uint64_t guest_ttbr, uint8_t is_ttbr1) {
     g_roots[slot].shadow_l0 = l0;
     g_roots[slot].is_ttbr1 = is_ttbr1;
     g_roots[slot].valid = 1;
+    g_roots[slot].last_used = ++g_root_clock;
+    ++pi3_stats.roots_built;
+    g_busy_slot = slot;
 
     register_guest_pt(root_pa, PT_L1, slot, 0u);
     const volatile uint64_t *g_l1 = (const volatile uint64_t *)root_pa;
@@ -465,6 +527,7 @@ void shadow_mmu_init_cpu(void) {
 }
 
 void shadow_mmu_init(void) {
+    for (unsigned c = 0; c < PI3_CPUS; ++c) spaces[c].guest_sctlr = 0x30d00800ULL;
     /* 1. Zero PT metadata + build EL2 1:1 identity map covering [0 .. 2 GiB) */
     volatile uint64_t *meta = (volatile uint64_t *)PT_META_PA;
     for (uint32_t i = 0; i < (65536u * sizeof(GuestPtMeta)) / 8u; ++i) meta[i] = 0ULL;
@@ -524,20 +587,20 @@ void shadow_mmu_init(void) {
 }
 
 void shadow_mmu_sync_active_roots(void) {
-    if (g_guest_ttbr0) {
-        g_shadow_ttbr0 = shadow_root_for_guest(g_guest_ttbr0, 0u);
-        __asm__ volatile("msr ttbr0_el1, %0" :: "r"(g_shadow_ttbr0) : "memory");
+    if (current_space.guest_ttbr0) {
+        current_space.shadow_ttbr0 = shadow_root_for_guest(current_space.guest_ttbr0, 0u);
+        __asm__ volatile("msr ttbr0_el1, %0" :: "r"(current_space.shadow_ttbr0) : "memory");
     }
-    if (g_guest_ttbr1) {
-        g_shadow_ttbr1 = shadow_root_for_guest(g_guest_ttbr1, 1u);
-        __asm__ volatile("msr ttbr1_el1, %0" :: "r"(g_shadow_ttbr1) : "memory");
+    if (current_space.guest_ttbr1) {
+        current_space.shadow_ttbr1 = shadow_root_for_guest(current_space.guest_ttbr1, 1u);
+        __asm__ volatile("msr ttbr1_el1, %0" :: "r"(current_space.shadow_ttbr1) : "memory");
     }
     __asm__ volatile("dsb ish\ntlbI vmalle1is\ndsb ish\nisb" ::: "memory");
 }
 
 void shadow_mmu_debug_walk_user(uint64_t va) {
-    uint64_t g_l1_pa = g_guest_ttbr0 & 0x0000ffffffffc000ULL;
-    uart_puts_raw("\n  [GWALK] g_ttbr0="); uart_hex_raw(g_guest_ttbr0);
+    uint64_t g_l1_pa = current_space.guest_ttbr0 & 0x0000ffffffffc000ULL;
+    uart_puts_raw("\n  [GWALK] g_ttbr0="); uart_hex_raw(current_space.guest_ttbr0);
     if (g_l1_pa && g_l1_pa < 0x40000000ULL) {
         uint64_t ge1 = ((const volatile uint64_t *)g_l1_pa)[(va >> 36) & 0x7ffu];
         uart_puts_raw(" gL1="); uart_hex_raw(ge1);
@@ -569,7 +632,7 @@ void shadow_mmu_debug_walk_user(uint64_t va) {
     }
 }
 
-int shadow_mmu_handle_sysreg(TrapFrame *tf, uint32_t iss) {
+static int handle_sysreg_locked(TrapFrame *tf, uint32_t iss) {
     uint32_t is_read = iss & 1u;
     uint32_t rt = (iss >> 5) & 31u;
     uint32_t op0 = (iss >> 20) & 3u;
@@ -605,18 +668,9 @@ int shadow_mmu_handle_sysreg(TrapFrame *tf, uint32_t iss) {
 
     if (is_read) return 0;
 
-    /* HCR_EL2.TTLB: TLBI instructions (op0 == 1, crn == 8) */
-    if (op0 == 1u && crn == 8u) {
-        /* Execute full EL1 TLB invalidation on hardware (covers shadowed 4K entries cleanly) */
-        __asm__ volatile("dsb ish\ntlbI vmalle1is\ndsb ish\nisb" ::: "memory");
-        tf->elr += 4;
-        return 1;
-    }
-
     if (op0 == 3u && op1 == 0u) {
         /* TCR_EL1: crn=2, crm=0, op2=2 */
         if (crn == 2u && crm == 0u && op2 == 2u) {
-            g_guest_tcr = val;
             uint64_t hw_tcr = convert_tcr_to_4k(val);
             __asm__ volatile("msr tcr_el1, %0\nisb" :: "r"(hw_tcr) : "memory");
             tf->elr += 4;
@@ -624,20 +678,20 @@ int shadow_mmu_handle_sysreg(TrapFrame *tf, uint32_t iss) {
         }
         /* TTBR0_EL1: crn=2, crm=0, op2=0 */
         if (crn == 2u && crm == 0u && op2 == 0u) {
-            g_guest_ttbr0 = val;
-            if (g_guest_sctlr & 1ULL) {
-                g_shadow_ttbr0 = shadow_root_for_guest(val, 0u);
-                __asm__ volatile("msr ttbr0_el1, %0\nisb" :: "r"(g_shadow_ttbr0) : "memory");
+            current_space.guest_ttbr0 = val;
+            if (current_space.guest_sctlr & 1ULL) {
+                current_space.shadow_ttbr0 = shadow_root_for_guest(val, 0u);
+                __asm__ volatile("msr ttbr0_el1, %0\nisb" :: "r"(current_space.shadow_ttbr0) : "memory");
             }
             tf->elr += 4;
             return 1;
         }
         /* TTBR1_EL1: crn=2, crm=0, op2=1 */
         if (crn == 2u && crm == 0u && op2 == 1u) {
-            g_guest_ttbr1 = val;
-            if (g_guest_sctlr & 1ULL) {
-                g_shadow_ttbr1 = shadow_root_for_guest(val, 1u);
-                __asm__ volatile("msr ttbr1_el1, %0\nisb" :: "r"(g_shadow_ttbr1) : "memory");
+            current_space.guest_ttbr1 = val;
+            if (current_space.guest_sctlr & 1ULL) {
+                current_space.shadow_ttbr1 = shadow_root_for_guest(val, 1u);
+                __asm__ volatile("msr ttbr1_el1, %0\nisb" :: "r"(current_space.shadow_ttbr1) : "memory");
             }
             tf->elr += 4;
             return 1;
@@ -650,8 +704,8 @@ int shadow_mmu_handle_sysreg(TrapFrame *tf, uint32_t iss) {
         }
         /* SCTLR_EL1: crn=1, crm=0, op2=0 */
         if (crn == 1u && crm == 0u && op2 == 0u) {
-            uint64_t was_on = g_guest_sctlr & 1ULL;
-            g_guest_sctlr = val;
+            uint64_t was_on = current_space.guest_sctlr & 1ULL;
+            current_space.guest_sctlr = val;
             if ((val & 1ULL) && !was_on) {
                 shadow_mmu_sync_active_roots();
             }
@@ -702,38 +756,52 @@ static void sync_guest_pt_entry_at(uint64_t fault_pa) {
         else sync_guest_l3_entry((uint8_t)slot, (uint64_t)meta.va_hi36 << 25, pte_idx, val);
     }
 
-    if (meta.role != PT_L3 || every) {
-        __asm__ volatile("dsb ish\ntlbi vmalle1is\ndsb ish\nisb" ::: "memory");
-        return;
-    }
-    uint64_t va_16k = ((uint64_t)meta.va_hi36 << 25) | ((uint64_t)pte_idx << 14);
-    if (g_roots[meta.root_slot].is_ttbr1) va_16k |= 0xffff800000000000ULL;
+    /* The guest invalidates a changed page itself (guest_tlbi()). Tables and blocks we took away are ours to flush:
+     * its own invalidation by address would only cover part of them. */
     __asm__ volatile("dsb ish" ::: "memory");
-    for (uint32_t m = 0; m < 4u; ++m) {
-        uint64_t v = ((va_16k + ((uint64_t)m << 12)) >> 12) & 0x00000fffffffffffULL;
-        __asm__ volatile("tlbi vaae1is, %0" :: "r"(v) : "memory");
-    }
-    __asm__ volatile("dsb ish\nisb" ::: "memory");
+    if (meta.role != PT_L3) flush_removed();
 }
 
-void shadow_mmu_lse_hvc(TrapFrame *tf) {
+/* Write one tracked entry. An unchanged value must not be synced: that takes a table's mappings down for a moment,
+ * and another CPU may be using them. */
+static void store_guest_entry(uint64_t pa, uint64_t val) {
+    volatile uint64_t *const p = (volatile uint64_t *)pa;
+    if (*p == val) return;
+    *p = val;
+    sync_guest_pt_entry_at(pa);
+}
+
+static void lse_hvc_locked(TrapFrame *tf) {
     uint64_t ipa = tf->x[1];
     uint64_t meta = tf->x[2];
     uint32_t bytes = (uint32_t)(meta & 0xffu);
     uint32_t kind = (uint32_t)((meta >> 8) & 0xffu);
     uint32_t opc = (uint32_t)((meta >> 16) & 0xffu);
+#if PI3_CPUS > 1
+    if (bytes == 0 || bytes > 8 || (bytes & (bytes-1)) || kind > 2 || (kind == 2 && bytes < 4) ||
+        (ipa & ((kind == 2 ? 2u : 1u)*bytes-1u)) || ipa < PI3_PHYS_BASE || ipa >= PI3_PANIC_PA) {
+        ++pi3_stats.cpu[cpu_index()].faults;
+        uart_puts_raw("[PI3-SMP] unsupported EL1 atomic "); uart_hex_raw(ipa);
+        for (;;) __asm__ volatile("wfe");
+    }
+#endif
     if (ipa >= 0x40000000ULL || bytes == 0u || bytes > 8u) {
         tf->x[0] = 0ULL;
         tf->x[1] = 0ULL;
         return;
     }
     if (g_pt_meta[ipa >> 14].role != PT_NONE) (void)release_if_dead(ipa & ~0x3fffULL);
+    const volatile uint64_t *const entry = (const volatile uint64_t *)(ipa & ~7ULL);
+    const uint64_t before = *entry;
     if (kind == 2u) {
+        const volatile uint64_t *const second = (const volatile uint64_t *)((ipa + bytes) & ~7ULL);
+        const int in_page = (ipa & 0x3fffULL) + bytes < 0x4000ULL;
+        const uint64_t before2 = in_page ? *second : 0ULL;
         uint64_t old0 = 0, old1 = 0;
         pi3_lse_casp_split((volatile void *)ipa, (volatile void *)ipa, bytes * 2u, bytes,
                            tf->x[3], tf->x[4], tf->x[5], tf->x[6], &old0, &old1);
-        sync_guest_pt_entry_at(ipa);
-        if ((ipa & 0x3fffULL) + bytes < 0x4000ULL) sync_guest_pt_entry_at(ipa + bytes);
+        if (*entry != before) sync_guest_pt_entry_at(ipa);
+        if (in_page && *second != before2) sync_guest_pt_entry_at(ipa + bytes);
         tf->x[0] = old0;
         tf->x[1] = old1;
         return;
@@ -741,7 +809,7 @@ void shadow_mmu_lse_hvc(TrapFrame *tf) {
     uint64_t old_v = (kind == 0u)
         ? pi3_lse_cas_split((volatile void *)ipa, (volatile void *)ipa, bytes, bytes, tf->x[3], tf->x[4])
         : pi3_lse_rmw_split((volatile void *)ipa, (volatile void *)ipa, bytes, bytes, opc, tf->x[3]);
-    sync_guest_pt_entry_at(ipa);
+    if (*entry != before) sync_guest_pt_entry_at(ipa);
     tf->x[0] = old_v;
 }
 
@@ -754,7 +822,7 @@ static uint32_t read_guest_el1_insn(uint64_t elr) {
     return *(const volatile uint32_t *)pc_ipa;
 }
 
-int shadow_mmu_handle_s2_dabt(TrapFrame *tf, uint64_t esr, uint64_t far, uint64_t hpfar) {
+static int handle_s2_dabt_locked(TrapFrame *tf, uint64_t esr, uint64_t far, uint64_t hpfar) {
     uint32_t dfsc = (uint32_t)(esr & 0x3fu);
     uint32_t wnr = (uint32_t)((esr >> 6) & 1u);
     uint64_t ipa = ((hpfar >> 4) << 12) | (far & 0xfffULL);
@@ -764,7 +832,7 @@ int shadow_mmu_handle_s2_dabt(TrapFrame *tf, uint64_t esr, uint64_t far, uint64_
 
     uint32_t meta_idx = (uint32_t)(ipa >> 14);
     if (g_pt_meta[meta_idx].role == PT_NONE || release_if_dead(ipa & ~0x3fffULL)) {
-        s2_set_4k_ap(ipa & ~0xfffULL, 3ULL);
+        s2_make_writable(ipa & ~0xfffULL);
         if (g_step.active) tf->spsr |= 1ULL << 21; /* SPSR.SS = 1: the store being stepped has yet to run */
         return 1;
     }
@@ -773,9 +841,7 @@ int shadow_mmu_handle_s2_dabt(TrapFrame *tf, uint64_t esr, uint64_t far, uint64_
     uint32_t sas = (uint32_t)((esr >> 22) & 3u);
     uint32_t srt = (uint32_t)((esr >> 16) & 31u);
     if (isv && sas == 3u && (ipa & 7ULL) == 0ULL) {
-        uint64_t val = (srt < 31u) ? tf->x[srt] : 0ULL;
-        *(volatile uint64_t *)ipa = val;
-        sync_guest_pt_entry_at(ipa);
+        store_guest_entry(ipa, (srt < 31u) ? tf->x[srt] : 0ULL);
         tf->elr += 4;
         return 1;
     }
@@ -786,8 +852,7 @@ int shadow_mmu_handle_s2_dabt(TrapFrame *tf, uint64_t esr, uint64_t far, uint64_
         uint32_t rt = insn & 31u;
         uint64_t val = (rt < 31u) ? tf->x[rt] : 0ULL;
         __asm__ volatile("dmb ish" ::: "memory");
-        *(volatile uint64_t *)ipa = val;
-        sync_guest_pt_entry_at(ipa);
+        store_guest_entry(ipa, val);
         tf->elr += 4;
         return 1;
     }
@@ -801,6 +866,43 @@ int shadow_mmu_handle_s2_dabt(TrapFrame *tf, uint64_t esr, uint64_t far, uint64_
         return 1;
     }
 
+#if PI3_CPUS > 1
+    /* Never open a shared stage-2 page for a single CPU's software step. */
+    if ((insn & 0xffffffe0u) == 0xd50b7420u) {
+        uint64_t base = ipa & ~63ULL;
+        for (unsigned i = 0; i < 8; ++i) store_guest_entry(base + i * 8, 0);
+        tf->elr += 4;
+        return 1;
+    }
+    unsigned rn = (insn >> 5) & 31u;
+    if ((insn & 0xffe00400u) == 0xf8000400u && !(ipa & 7) && rn != 31 && rn != (insn & 31u)) {
+        unsigned rt = insn & 31u;
+        store_guest_entry(ipa, rt < 31 ? tf->x[rt] : 0);
+        tf->x[rn] += (int32_t)(insn << 11) >> 23;
+        tf->elr += 4;
+        return 1;
+    }
+    if ((insn & 0xfe400000u) == 0xa8000000u && !(ipa & 7) && (ipa & 4095) <= 4080) {
+        unsigned mode = (insn >> 23) & 3u, rt = insn & 31u, rt2 = (insn >> 10) & 31u;
+        const int64_t offset = ((int32_t)(insn << 10) >> 25) * 8;
+        /* The fault can be on the second half of a pair that straddles two pages: then far is not where it starts. */
+        const int starts_here = rn != 31 && ((tf->x[rn] + (mode == 1u ? 0 : offset)) ^ far) << 8 == 0;
+        if (!starts_here || ((mode & 1) && (rn == rt || rn == rt2))) {
+            ++pi3_stats.cpu[cpu_index()].faults;
+            uart_puts_raw("[PI3-SMP] unsupported protected pair "); uart_hex_raw(insn);
+            return 0;
+        }
+        const uint64_t second = rt2 < 31 ? tf->x[rt2] : 0;
+        store_guest_entry(ipa, rt < 31 ? tf->x[rt] : 0);
+        store_guest_entry(ipa + 8, second);
+        if (mode & 1) tf->x[rn] += offset;
+        tf->elr += 4;
+        return 1;
+    }
+    ++pi3_stats.cpu[cpu_index()].faults;
+    uart_puts_raw("[PI3-SMP] unsupported protected store "); uart_hex_raw(insn);
+    return 0;
+#endif
     /* Complex store (STP, post-index, DC ZVA): single-step one instruction at EL1 */
     if (g_step.active) {
         /* The stepped store went on into the next page and faulted there too. It is still being stepped, so the
@@ -846,4 +948,47 @@ int shadow_mmu_handle_step(TrapFrame *tf) {
             sync_guest_pt_entry_at(pa + i * 8ULL);
     }
     return 1;
+}
+
+/* HCR_EL2.TTLB: the guest's TLBI instructions, made to reach every CPU. One of its pages is four of ours. Needs no lock. */
+static void guest_tlbi(uint64_t val, uint32_t op2) {
+    __asm__ volatile("dsb ishst" ::: "memory");
+    if (op2 == 2u) {
+        __asm__ volatile("tlbi aside1is, %0" :: "r"(val) : "memory");
+    } else if (op2 & 1u) {
+        val &= ~((0xfULL << 44) | 3ULL); /* the level hint is for its page size */
+        for (uint64_t page = val; page < val + 4u; ++page) {
+            if (op2 & 2u) __asm__ volatile("tlbi vaae1is, %0" :: "r"(page) : "memory");
+            else __asm__ volatile("tlbi vae1is, %0" :: "r"(page) : "memory");
+        }
+    } else {
+        __asm__ volatile("tlbi vmalle1is" ::: "memory");
+    }
+    __asm__ volatile("dsb ish\nisb" ::: "memory");
+}
+
+int shadow_mmu_handle_sysreg(TrapFrame *tf, uint32_t iss) {
+    if (!(iss & 1u) && ((iss >> 20) & 3u) == 1u && ((iss >> 10) & 15u) == 8u) {
+        const uint32_t rt = (iss >> 5) & 31u;
+        guest_tlbi(rt < 31u ? tf->x[rt] : 0ULL, ((iss >> 14) & 7u) ? 0u : (iss >> 17) & 7u);
+        tf->elr += 4;
+        return 1;
+    }
+    smp_lock(&translation_lock);
+    int handled = handle_sysreg_locked(tf, iss);
+    smp_unlock(&translation_lock);
+    return handled;
+}
+
+int shadow_mmu_handle_s2_dabt(TrapFrame *tf, uint64_t esr, uint64_t far, uint64_t hpfar) {
+    smp_lock(&translation_lock);
+    int handled = handle_s2_dabt_locked(tf, esr, far, hpfar);
+    smp_unlock(&translation_lock);
+    return handled;
+}
+
+void shadow_mmu_lse_hvc(TrapFrame *tf) {
+    smp_lock(&translation_lock);
+    lse_hvc_locked(tf);
+    smp_unlock(&translation_lock);
 }

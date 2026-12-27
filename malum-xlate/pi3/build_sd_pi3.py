@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import tempfile
 import zlib
 from pathlib import Path
 
@@ -148,20 +149,32 @@ def main() -> None:
                     help="serial takes input and shows nothing on HDMI; screen is output only (default: %(default)s)")
     ap.add_argument("--test", action="store_true",
                     help="only a small kernel8.img that tests the board and screen; default folder build/sdcard-test")
+    ap.add_argument("--cpus", type=int, default=1, choices=(1, 2, 4))
     args = ap.parse_args()
+    if args.cpus > 1 and (args.test or args.kc != base.KC_DEFAULT):
+        ap.error("SMP needs the RAMDisk and a freshly built SMP kernel")
     if args.test:
         build_test(args.out or base.REPO_ROOT / "build/sdcard-test", args.firmware)
         return
-    args.out = args.out or base.REPO_ROOT / "build/sdcard"
     screen = args.console == "screen"
-
-    work = base.WORK / "sd"
+    if args.cpus > 1:
+        # Do not replace a recovery payload or mix artifacts from two builds.
+        parent = base.WORK / "smp" / str(args.cpus)
+        parent.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix="sd-", dir=parent))
+        args.out = args.out or work / "sdcard"
+        if args.out.exists():
+            ap.error("use a new output directory for an experimental SD build")
+        args.kc = base.build_smp_kernel(work)
+    else:
+        work = base.WORK / "sd"
+        args.out = args.out or base.REPO_ROOT / "build/sdcard"
     work.mkdir(parents=True, exist_ok=True)
     args.out.mkdir(parents=True, exist_ok=True)
 
     tc = base.build_trustcache(work)
     dt_blob, ba_blob = base.build_tables(tc.stat().st_size, args.ramdisk.stat().st_size, TIMER_HZ,
-                                         serial=not screen)
+                                         serial=not screen, cpus=args.cpus)
     dt, ba = work / "devicetree.bin", work / "boot_args.bin"
     dt.write_bytes(dt_blob)
     ba.write_bytes(ba_blob)
@@ -174,10 +187,11 @@ def main() -> None:
         ("ramdisk", base.RD_PA, args.ramdisk),
     ])
     (work / "sd_manifest.h").write_text(manifest_header(manifest) + ("#define PI3_SD_SCREEN 1\n" if screen else ""))
-    el2 = base.build_el2(work, "kernel8.img", ("-DMALUM_PI3_SD", f"-I{work}"))
+    el2 = base.build_el2(work, "kernel8.img", ("-DMALUM_PI3_SD", f"-I{work}", f"-DPI3_CPUS={args.cpus}"))
     shutil.copyfile(work / "kernel8.img", args.out / "kernel8.img")
     (args.out / "config.txt").write_text(CONFIG + (CONFIG_SCREEN if screen else ""))
-    (args.out / "README.txt").write_text(README_SCREEN if screen else README)
+    note = f"Experimental {args.cpus}-core RAMDisk boot. Untested on hardware.\n" if args.cpus > 1 else ""
+    (args.out / "README.txt").write_text(note + (README_SCREEN if screen else README))
 
     missing = copy_firmware(args.firmware, args.out)
 

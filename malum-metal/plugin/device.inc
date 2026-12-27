@@ -85,6 +85,8 @@ static id rv_addon_desktop_device(mach_port_t port) {
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port { return [self initWithAcceleratorPort:port options:0]; }
 - (instancetype)initWithAcceleratorPort:(mach_port_t)port options:(uint64_t)opts {
     (void)opts;
+    /* the CPU back end only knows WindowServer's shaders */
+    if (MALUM_CPU_ONLY && strcmp(getprogname() ?: "", "WindowServer") != 0) return nil;
     const char *prog = getprogname();
     if (prog && strcmp(prog, "WindowServer") == 0) {
         if (getenv("MALUM_NO_METAL_WS")) {
@@ -107,7 +109,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
          * Do NOT call [self release] before [super init], as -[_MTLDevice dealloc] calls dispatch_release() on NULL ivars. */
         if (getenv("MALUM_NO_METAL_APP")) return nil;
     }
-    gDev.useHwBo = (!gDev.isWindowServer && !getenv("MALUM_CPU_ONLY")) ? 1 : 0;
+    gDev.useHwBo = (!gDev.isWindowServer && !malum_cpu_only()) ? 1 : 0;
     self = [super init];
     if (!self) return nil;
     mach_port_t conn = gDev.conn;
@@ -116,8 +118,8 @@ static id rv_addon_desktop_device(mach_port_t port) {
         [self release];
         return nil;
     }
-    MalumGpuInfo info;
-    if (!malum_probe_gpu(conn, &info)) {
+    MalumGpuInfo info = {0};
+    if (!MALUM_CPU_ONLY && !malum_probe_gpu(conn, &info)) {
         if (opening) IOServiceClose(conn);
         [self release];
         return nil;
@@ -131,7 +133,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
     /* The 3D/2D engine context (about 10 MB of GPU buffers) serves WindowServer's compositor and
      * the experimental application render passes (MALUM_METAL_APP); application compute
      * pipelines use mfcs, which allocates on first use. */
-    if (!gDev.hwCtx.initialized && !getenv("MALUM_CPU_ONLY") &&
+    if (!gDev.hwCtx.initialized && !malum_cpu_only() &&
         (gDev.isWindowServer || getenv("MALUM_METAL_APP"))) {
         if (gDev.iprev && malum_initialize(&gDev.hwCtx, gDev.conn, &info)) {
             char msg[96];
@@ -140,7 +142,7 @@ static id rv_addon_desktop_device(mach_port_t port) {
             malum_public_log(msg);
         }
     }
-    if (gDev.isWindowServer && !gDev.displayDirectedSwaps && gDev.conn && !getenv("MALUM_CPU_ONLY")) {
+    if (gDev.isWindowServer && !gDev.displayDirectedSwaps && gDev.conn && !malum_cpu_only()) {
         uint64_t version = 2u, outputs = 0u;
         uint32_t count = 1u;
         if (IOConnectCallScalarMethod(gDev.conn, MALUM_ENABLE_DISPLAY_SWAPS, &version, 1u, &outputs,

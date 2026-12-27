@@ -37,6 +37,8 @@ bool owns_dual_presentation(void *task, uintptr_t owner) noexcept;
 void release_dual_presentation(uintptr_t owner) noexcept;
 
 bool register_display() noexcept;
+/* The screen the firmware set up, drawn to by the CPU, on a board that is not a Pi 5. */
+bool register_framebuffer_display() noexcept;
 /* Consistent copy of the scanout framebuffer; returns its generation, which changes whenever an
  * HDMI hot-plug moves the framebuffer or changes its size (the V3D client then maps it again). */
 uint32_t fb_snapshot(FramebufferDesc &out, uint32_t display = 0u) noexcept;

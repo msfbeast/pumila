@@ -21,6 +21,11 @@
 #define PI3_BOOT_CMDLINE_PA  (PI3_BA_PA + 0x6CULL)
 #define PI3_RD_PA            0x08000000ULL
 
+/* With a disk on the SD card (sd_disk.c) there is no RAM disk: its place holds the tables and cache. */
+#define PI3_DISK_IPA         0x100000000ULL
+#define PI3_DISK_POOL_PA     PI3_RD_PA
+#define PI3_DISK_POOL_SIZE   0x03000000ULL
+
 /* Reserve top 16 MiB (0x3E000000..0x3EFFFFFF) for VideoCore IV gpu_mem=16 on hardware,
  * and carve 1 MiB panic log + 4 MiB framebuffer just below 0x3E000000.
  */

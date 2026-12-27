@@ -130,8 +130,7 @@ make boot-ramdisk  # Boot kernel + 356 MiB APFS Restore RAMDisk in QEMU raspi3b
   `/sbin/launchd` in EL0, which enters single-user mode and starts `bash`. The root shell takes
   input over serial and runs `/bin/ls` and `/usr/bin/uname`. The prompt appears about 25 to 40 s
   into the boot. There is no dyld shared cache on the RAMDisk.
-- Full Aqua/WindowServer/Metal desktop is outside the Pi 3 hardware envelope (1 GiB RAM and
-  VideoCore IV).
+- Graphics: in QEMU only so far, WindowServer starts and draws. See "Graphics".
 - Cryptography: QEMU's `raspi3b` has the ARMv8 Cryptography Extensions, physical BCM2837 does not. The
   kernel also boots to the shell on a QEMU 11.1.2 copy patched to report and allow none
   (`ID_AA64ISAR0_EL1 = 0x10000`), and SHA-1/SHA-256 digests computed there in user space match stock
@@ -150,3 +149,68 @@ make boot-ramdisk  # Boot kernel + 356 MiB APFS Restore RAMDisk in QEMU raspi3b
 
 Based on [Cam396/ProjectMalum](https://github.com/Cam396/ProjectMalum). See `LICENSE` and
 `THIRD_PARTY_NOTICES.md`.
+
+## Graphics
+
+An experiment that has only run in QEMU, with a trimmed copy of the macOS Recovery system on an emulated SD card. On four
+cores WindowServer sets up the 800x480 screen, macOS starts its graphical session, and Recovery's startup screen (Boot
+Picker: Options, Shut Down, Restart) is complete about nine minutes into the boot. There is no login window or desktop,
+mouse and keyboard have not been tried, and none of this has run on a real board.
+
+- `make gui` adds the display driver from `malum-kext/` to the kernel; `malum_pi3=1` starts it. It copies each frame
+  WindowServer submits to the firmware's framebuffer, converting from 16-bit floats, and never touches Pi 5 hardware.
+- `malum-metal/cpu/build_cpu_plugin.py` builds a Metal plug-in without its GPU half. WindowServer needs a Metal device,
+  and this one draws on the CPU. Other programs get none.
+- `patch_devicetree(display=True)` adds a `display-subsystem` node. Without it WindowServer runs with no screen.
+- `lse_inline.py` replaces the kernel's busiest atomic instructions with exclusive loads and stores, which saves most of
+  its traps. `tests/test_pi3_lse_inline.py` compares each replacement with the real instruction on an Apple CPU.
+- `malum_display_trace=N` logs the first N requests to the display driver.
+- `-DPI3_DISK_DMA` reads the card by DMA. It is off by default and has only been tried in QEMU.
+
+## More Than One Core
+
+`CPUS=1` is the default and the recovery configuration. `CPUS=2` and `CPUS=4` are experimental, need the RAMDisk, and have
+only run in QEMU:
+
+```sh
+make boot-ramdisk CPUS=4                     # boot to the shell prompt
+make smp-check CPUS=4 [STRESS_SECONDS=1800]  # boot, then run and check workloads
+make sdcard CPUS=4 CONSOLE=screen            # card files, in a new folder under build/work/smp/4
+```
+
+Everything a multicore build makes goes to `build/work/smp/CPUS/`, so it cannot replace the one-core files. To go back,
+leave `CPUS` out; on a board, put the one-core `make sdcard` files back on the card.
+
+How it works:
+
+- **Starting.** CPU 0 builds the shared tables and enters XNU. The others wait in the firmware's boot stub for an address
+  at `0xd8 + 8 * cpu`. EL2 answers PSCI `CPU_ON` by writing it, after checking the target and the entry address. A
+  secondary sets up its own stack, translation, virtual ID, timer and interrupt state, then enters XNU.
+- **Interrupts.** `vgic_bcm2837.c` keeps SGIs, PPIs and the CPU interface per CPU and records who sent each SGI.
+  `HCR_EL2.VI` only affects the CPU that sets it, so a sender rings the target's local mailbox 0.
+- **Shadow page tables.** One lock covers a guest page-table write, its copy into the shadow and the broadcast TLB
+  invalidation. All CPUs share one 39 MiB pool; an address space in use on any CPU is not evicted. Stage-2 is shared, so
+  a protected store is never single-stepped: EL2 performs `STR`, `STLR`, `STP`, post-index `STR` and `DC ZVA`, and stops
+  with a message on anything else.
+- **Atomics.** Aligned ones use exclusives. One that is unaligned or crosses a page cannot be atomic on this CPU: with
+  more than one core, EL2 stops and user programs get an illegal instruction.
+- **Locks.** `translation_lock` and `gic_lock` are never held together or while returning to the guest. Waiting is
+  limited to 2 s, then EL2 stops with a message.
+
+Limits: `make boot-ramdisk` and `make sdcard` accept a custom kernel, the GUI kernel included, on one core only. The
+card-backed disk (`sd_disk.c`) takes a lock and has run on four cores in QEMU. An emulated user
+atomic finds the physical page, then writes through the kernel's own mapping. Interrupts are masked in between, but
+nothing stops another CPU from unmapping the page in that time, as in the Pi 5 version of the shim.
+
+Results so far, all in QEMU 11.1.2 on 27 Dec 2026:
+
+- Two cores: five cold boots in a row and a 955 s stress run passed, on a build slightly older than the final one.
+- Four cores: five runs completed and passed, each with the shell, 4 active CPUs, contended atomics, remapping,
+  copy-on-write snapshots, memory fill and process spawning. The card files with `CONSOLE=screen` reach the prompt.
+  **The planned 30-minute run was stopped early, at about 9.5 minutes without a fault, so long-term stability is not
+  proven.**
+- No multicore build has run on a real board, and speed on 1, 2 and 4 cores has not been compared under equal conditions.
+
+`make smp-check` runs `tests/guest/smp_guest.c` in a copy of the RAMDisk and reads each CPU's counters (`Pi3Stats` in
+`smp.h`) through QEMU's monitor. A failed run also saves all registers. `make smp-probe CPUS=2` stops at the first
+`CPU_ON`, to check how secondaries start.

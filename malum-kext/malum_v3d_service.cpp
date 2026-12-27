@@ -196,6 +196,7 @@ IOReturn uc_externalMethod(void *self, uint32_t selector, IOExternalMethodArgume
                            IOExternalMethodDispatch *, OSObject *, void *) noexcept {
     if (!args) return kIOReturnBadArgument;
     selector = malum_plain_method(selector);
+    if (!v3d::is_online()) return kIOReturnUnsupported; // register_cpu_service()
     if ((selector == MALUM_FRAMEBUFFER_VA || selector == MALUM_ACQUIRE_SCANOUT ||
          selector == MALUM_FLIP_SCANOUT) &&
         !can_access_scanout())
@@ -568,6 +569,7 @@ void describe_gpu(IOService *svc, const v3d::DeviceInfo &gpu) noexcept {
     const char *model = "Broadcom VideoCore VII";
     if (gpu.ver == 71u && gpu.iprev == 7u) model = "Broadcom VideoCore VII (V3D 7.1.7)";
     if (gpu.ver == 71u && gpu.iprev == 10u) model = "Broadcom VideoCore VII (V3D 7.1.10)";
+    if (!v3d::is_online()) model = "Malum software renderer";
     kpi_IORegistryEntry_setPropStr(svc, "model", model);
     kpi_IORegistryEntry_setPropU64(svc, "IOAccelRevision", 2ULL, 32u);
     kpi_IORegistryEntry_setPropU64(svc, "IOAcceleratorTypes", 1ULL, 32u);
@@ -640,6 +642,10 @@ bool can_access_scanout() noexcept {
 
 bool register_service() noexcept {
     return v3d::is_online() && live.install(publish_accelerator);
+}
+
+bool register_cpu_service() noexcept {
+    return !v3d::is_online() && live.install(publish_accelerator);
 }
 
 void update_perf_stats() noexcept {

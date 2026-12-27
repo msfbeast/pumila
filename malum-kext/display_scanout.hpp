@@ -77,6 +77,21 @@ inline void opaque_row(uint32_t *dst, const uint32_t *src, unsigned width) noexc
         dst[i] = src[i] | 0xff000000u;
 }
 
+// A 16-bit float from 0 to 1 as 0..255, rounded; anything outside is clamped, NaN is 0. No FP registers.
+constexpr uint32_t half_to_byte(uint32_t half) noexcept {
+    if (half >= 0x3c00u) return half <= 0x7c00u ? 255u : 0u;
+    const uint32_t exponent = half >> 10;
+    const uint32_t mantissa = (half & 0x3ffu) | (exponent ? 0x400u : 0u);
+    const uint32_t shift = 25u - (exponent ? exponent : 1u);
+    return (mantissa * 255u + (1u << (shift - 1u))) >> shift;
+}
+
+// RGhA, four 16-bit floats, to opaque BGRA.
+constexpr uint32_t half_to_bgra(uint64_t p) noexcept {
+    return 0xff000000u | half_to_byte(p & 0xffffu) << 16 | half_to_byte((p >> 16) & 0xffffu) << 8 |
+           half_to_byte((p >> 32) & 0xffffu);
+}
+
 struct Canvas {
     uint8_t *pixels;
     uint32_t width, height, pitch;
@@ -98,6 +113,33 @@ struct Canvas {
                     out[i] = pair;
             }
         }
+    }
+
+    // All of an RGhA image on all of the canvas.
+    bool draw_half(Image image) const noexcept {
+        if (!pixels || !image.pixels || !image.width || !image.height || !width || !height ||
+            static_cast<uint64_t>(image.pitch) * image.height > image.bytes ||
+            static_cast<uint64_t>(image.width) * 8u > image.pitch || static_cast<uint64_t>(width) * 4u > pitch ||
+            ((reinterpret_cast<uintptr_t>(image.pixels) | image.pitch) & 7u) ||
+            ((reinterpret_cast<uintptr_t>(pixels) | pitch) & 3u))
+            return false;
+        Samples vertical(image.height, height);
+        const Samples horizontal(image.width, width);
+        uint64_t last = 0u; // neighbours are often equal
+        uint32_t converted = half_to_bgra(0u);
+        for (uint32_t y = 0u; y < height; ++y, vertical.advance()) {
+            const auto *input = reinterpret_cast<const uint64_t *>(image.pixels + uint64_t(vertical.index) * image.pitch);
+            auto *output = reinterpret_cast<uint32_t *>(row(y));
+            Samples column = horizontal;
+            for (uint32_t x = 0u; x < width; ++x, column.advance()) {
+                if (input[column.index] != last) {
+                    last = input[column.index];
+                    converted = half_to_bgra(last);
+                }
+                output[x] = converted;
+            }
+        }
+        return true;
     }
 
     bool draw(Image image, Rect from, Rect to, bool opaque,

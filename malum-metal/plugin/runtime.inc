@@ -159,6 +159,11 @@ extern int dladdr(const void *addr, MalumDlInfo *info);
 static int gIsWindowServer = 0;
 #include "diagnostics.h"
 
+#ifndef MALUM_CPU_ONLY
+#define MALUM_CPU_ONLY 0 /* 1: built without the V3D back end (cpu/build_cpu_plugin.py) */
+#endif
+static inline BOOL malum_cpu_only(void) { return MALUM_CPU_ONLY || getenv("MALUM_CPU_ONLY"); }
+
 static void malum_public_log(const char *msg) {
     struct __attribute__((packed)) {
         uint8_t flags;

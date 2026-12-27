@@ -47,8 +47,10 @@ ADDON_SLOT_VA = 0xfffffe0008d6f000  # addon_slot.h
 ADDON_SLOT_BYTES = 0x10000
 EL1_SHIM_VA = 0xfffffe0008d80000  # inject_el1_shim.py SHIM_VA / SHIM_REGION
 EL1_SHIM_MAX = 0x8000
-KEXT_RX_VA = 0xfffffe0008d88000
-KEXT_RX_MAX = 0x6f000
+PI3 = os.environ.get("MALUM_PI3") == "1"  # for the Cortex-A53, whose own handlers come first (pi3_el1_shim.py)
+PI3_HANDLERS = 0x8000 if PI3 else 0
+KEXT_RX_VA = 0xfffffe0008d88000 + PI3_HANDLERS
+KEXT_RX_MAX = 0x6f000 - PI3_HANDLERS
 KEXT_RW_VA = 0xfffffe000ad1e000
 KEXT_RW_MAX = 0x6000
 KEXT_RW2_VA = 0xfffffe000ae20340  # webdav's __DATA ends at ...338; the next cache line starts here
@@ -686,7 +688,7 @@ def main() -> None:
         "-nostdlib",
         "-ffunction-sections",
         "-fdata-sections",
-        "-mcpu=cortex-a76",
+        "-mcpu=cortex-a53+nocrypto" if PI3 else "-mcpu=cortex-a76",
         "-mgeneral-regs-only",
         # Keep x29 as a valid frame pointer for XNU stack unwinding.
         "-fno-omit-frame-pointer",

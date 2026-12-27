@@ -76,6 +76,9 @@ class TestDisplay(unittest.TestCase):
     def test_scanout_and_cursor(self):
         self.run_case("scanout_and_cursor")
 
+    def test_half_float_frames(self):
+        self.run_case("half_float_frames")
+
     def test_scanout_front_plane(self):
         self.run_case("scanout_front_plane")
 

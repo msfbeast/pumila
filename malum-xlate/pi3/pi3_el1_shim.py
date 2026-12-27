@@ -16,9 +16,12 @@ sys.path[:0] = [str(PI3_DIR), str(XLATE_DIR)]
 import a53_errata  # noqa: E402
 import clang_tools  # noqa: E402
 import inject_el1_shim as inj  # noqa: E402
+import lse_inline  # noqa: E402
 
 PI3_LSE_EL1_VA = 0xFFFFFE0008D88000
 PI3_LSE_EL1_SLOT = 0x4000
+PI3_SIMD_VA = PI3_LSE_EL1_VA + PI3_LSE_EL1_SLOT  # simd_ext.c
+PI3_SIMD_SLOT = 0x4000
 EL1_SP0_VECTOR_VA = 0xFFFFFE0009EC8000
 EL1_SP1_VECTOR_VA = 0xFFFFFE0009EC8200
 XNU_EL1_SP0_SYNC_VA = 0xFFFFFE0009ECD6F8
@@ -49,6 +52,10 @@ PI3_SHIM_CFLAGS = [
     "-fno-stack-protector",
     "-DMALUM_PI3",
 ]
+
+# The physical copy routine: "mrs x8, tpidr_el1", which starts turning preemption off. See copypv_touch.S.
+XNU_COPYPV_VA = 0xFFFFFE000A0A301C
+XNU_COPYPV_ORIG = 0xD538D088
 
 PI3_LSE_CFLAGS = [
     "-ffreestanding",
@@ -94,7 +101,7 @@ def scan_armv8_0_only(blob: bytes, base_va: int, name: str) -> None:
         raise RuntimeError(f"{name} contains non-ARMv8.0 instructions: {preview}")
 
 
-def compile_pi3_shim(work: Path, defsyms: dict[str, int]) -> tuple[bytes, dict[str, int]]:
+def compile_pi3_shim(work: Path, defsyms: dict[str, int], *, smp: bool = False) -> tuple[bytes, dict[str, int]]:
     work.mkdir(parents=True, exist_ok=True)
     script = f"""
 ENTRY(malum_arm64e_el1_shim)
@@ -107,7 +114,8 @@ SECTIONS {{
     sources = [XLATE_DIR / "malum_el1_shim.c", XLATE_DIR / "fcma_fp.S", XLATE_DIR / "lse2_ops.S"]
     if not clang_tools.enabled():
         raise RuntimeError("Pi 3 build currently expects clang_tools (MALUM_TOOLS=clang)")
-    linked = clang_tools.build(work / "shim_pi3", sources, PI3_SHIM_CFLAGS, script, defsyms)
+    flags = PI3_SHIM_CFLAGS + (["-DMALUM_PI3_SMP"] if smp else [])
+    linked = clang_tools.build(work / "shim_pi3", sources, flags, script, defsyms)
     shim = clang_tools.text_only(linked, "EL1 shim (Pi 3)")
     syms = linked.symbols
     tramp_end = ((inj.SHIM_VA + len(shim) + 63) & ~63) + inj.TRAMP_COUNT * inj.TRAMP_STRIDE
@@ -174,10 +182,12 @@ ASSERT(SIZEOF(.extra) == 0, "lse_el1 must be pure .text/.rodata")
     defsyms = {
         "xnu_el1_sp0_sync": XNU_EL1_SP0_SYNC_VA,
         "xnu_el1_sp1_sync": XNU_EL1_SP1_SYNC_VA,
+        "xnu_copypv_resume": XNU_COPYPV_VA + 4,
     }
     linked = clang_tools.build(
         sub,
-        [PI3_DIR / "lse_el1.S", PI3_DIR / "lse_el1.c", PI3_DIR / "crypto_core.c", PI3_DIR / "crypto_vregs.S"],
+        [PI3_DIR / "lse_el1.S", PI3_DIR / "lse_el1.c", PI3_DIR / "crypto_core.c", PI3_DIR / "crypto_vregs.S",
+         PI3_DIR / "copypv_touch.S"],
         PI3_LSE_CFLAGS,
         script,
         defsyms=defsyms,
@@ -186,6 +196,25 @@ ASSERT(SIZEOF(.extra) == 0, "lse_el1 must be pure .text/.rodata")
     if not code or len(code) > PI3_LSE_EL1_SLOT:
         raise RuntimeError(f"lse_el1 ({len(code)} B) does not fit in {PI3_LSE_EL1_SLOT:#x} B")
     scan_armv8_0_only(code, PI3_LSE_EL1_VA, "lse_el1")
+    return code, linked.symbols
+
+
+def compile_pi3_simd(work: Path) -> tuple[bytes, dict[str, int]]:
+    """simd_ext.c, which the EL0 shim calls for DotProd, RDM and FP16 instructions."""
+    script = f"""
+MEMORY {{ simd (rx) : ORIGIN = {PI3_SIMD_VA:#x}, LENGTH = {PI3_SIMD_SLOT:#x} }}
+SECTIONS {{
+  .text : {{ *(.text*) *(.rodata*) }} > simd
+  .extra : {{ *(.data*) *(.bss*) *(COMMON) }} > simd
+  /DISCARD/ : {{ *(.comment) *(.note*) *(.eh_frame*) }}
+}}
+ASSERT(SIZEOF(.extra) == 0, "simd_ext must be pure .text/.rodata")
+"""
+    linked = clang_tools.build(work / "simd_ext_pi3", [PI3_DIR / "simd_ext.c"], PI3_LSE_CFLAGS, script)
+    code = clang_tools.text_only(linked, "simd_ext")
+    if not code or len(code) > PI3_SIMD_SLOT:
+        raise RuntimeError(f"simd_ext ({len(code)} B) does not fit in {PI3_SIMD_SLOT:#x} B")
+    scan_armv8_0_only(code, PI3_SIMD_VA, "simd_ext")
     return code, linked.symbols
 
 
@@ -198,9 +227,14 @@ def ensure_pi3_lse_el1(kc: bytearray, code: bytes, syms: dict[str, int], *, allo
         tgt = inj.branch_target(vec_va, got)
         if got != orig and not (allow_already_patched and tgt is not None and lo <= tgt < hi):
             raise RuntimeError(f"unexpected EL1 sync vector @ {vec_va:#x}: {got:#010x} != {orig:#010x}")
+    got = inj.rd32(kc, XNU_COPYPV_VA)
+    tgt = inj.branch_target(XNU_COPYPV_VA, got)
+    if got != XNU_COPYPV_ORIG and not (allow_already_patched and tgt is not None and lo <= tgt < hi):
+        raise RuntimeError(f"unexpected physical copy instruction @ {XNU_COPYPV_VA:#x}: {got:#010x}")
     kc[inj.off(lo):inj.off(hi)] = code + struct.pack("<I", inj.NOP_INSN) * ((PI3_LSE_EL1_SLOT - len(code)) // 4)
     inj.wr32(kc, EL1_SP0_VECTOR_VA, inj.enc_b(EL1_SP0_VECTOR_VA, syms["malum_lse_el1_sp0_entry"]))
     inj.wr32(kc, EL1_SP1_VECTOR_VA, inj.enc_b(EL1_SP1_VECTOR_VA, syms["malum_lse_el1_sp1_entry"]))
+    inj.wr32(kc, XNU_COPYPV_VA, inj.enc_b(XNU_COPYPV_VA, syms["malum_copypv_touch"]))
 
 
 def ensure_fleh_saved_state_reads(kc: bytearray, *, allow_already_patched: bool = False) -> None:
@@ -212,6 +246,20 @@ def ensure_fleh_saved_state_reads(kc: bytearray, *, allow_already_patched: bool 
         inj.wr32(kc, va, new)
 
 
+# tmpfs mounts are refused when their file limit could use too much of the RAM. mount_tmpfs asks for
+# 1,000,000 files (288 MB), which fails on a 1 GB board and stops macOS Recovery from starting. The limit
+# reserves nothing, so accept it: b.ls -> b.
+TMPFS_NODE_LIMIT = (0xFFFFFE0009E8B984, 0x540001A9, 0x1400000D)
+
+
+def ensure_tmpfs_node_limit(kc: bytearray, *, allow_already_patched: bool = False) -> None:
+    va, orig, new = TMPFS_NODE_LIMIT
+    got = inj.rd32(kc, va)
+    if got != orig and not (allow_already_patched and got == new):
+        raise RuntimeError(f"unexpected tmpfs file limit check @ {va:#x}: {got:#010x} != {orig:#010x}")
+    inj.wr32(kc, va, new)
+
+
 def main() -> None:
     repo = Path(__file__).resolve().parents[2]
     work_default = repo / "build" / "work"
@@ -220,11 +268,14 @@ def main() -> None:
     ap.add_argument("--kc-out", type=Path, default=work_default / "vma2_arm64_pi3_e.img")
     ap.add_argument("--work-dir", type=Path, default=work_default)
     ap.add_argument("--reinject", action="store_true")
+    ap.add_argument("--smp", action="store_true", help="require naturally aligned guest atomics")
     args = ap.parse_args()
 
     lse_code, lse_syms = compile_pi3_lse_el1(args.work_dir)
     # The EL0 shim has no room for the cryptography core; it calls the one in the EL1 handler's slot.
-    shim, syms = compile_pi3_shim(args.work_dir, {"pi3_crypto_exec": lse_syms["pi3_crypto_exec"]})
+    simd_code, simd_syms = compile_pi3_simd(args.work_dir)
+    shim, syms = compile_pi3_shim(args.work_dir, {"pi3_crypto_exec": lse_syms["pi3_crypto_exec"],
+                                                  "pi3_simd_exec": simd_syms["pi3_simd_exec"]}, smp=args.smp)
     cache_code, cache_syms = link_pi3_slot(args.work_dir, "a76_cache", inj.CACHE_VA, inj.CACHE_SLOT, inj.CACHE_DEFSYMS)
     flagm_defs = {**inj.FLAGM_DEFSYMS, "flagm_fp_regs": syms["flagm_fp_regs"]}
     flagm_code, flagm_syms = link_pi3_slot(args.work_dir, "flagm_fast", inj.FLAGM_FAST_VA, inj.FLAGM_FAST_SLOT, flagm_defs)
@@ -260,15 +311,22 @@ def main() -> None:
     if args.reinject:
         a53_errata.unfix_843419(kc, *slot)
     ensure_pi3_lse_el1(kc, lse_code, lse_syms, allow_already_patched=args.reinject)
+    kc[inj.off(PI3_SIMD_VA):inj.off(PI3_SIMD_VA) + PI3_SIMD_SLOT] = (
+        simd_code + struct.pack("<I", inj.NOP_INSN) * ((PI3_SIMD_SLOT - len(simd_code)) // 4))
     ensure_fleh_saved_state_reads(kc, allow_already_patched=args.reinject)
+    ensure_tmpfs_node_limit(kc, allow_already_patched=args.reinject)
+
+    inline_va = (PI3_LSE_EL1_VA + len(lse_code) + 15) & ~15
+    inline = lse_inline.install(kc, inj, inline_va, PI3_LSE_EL1_VA + PI3_LSE_EL1_SLOT - 0x200,
+                                allow_already_patched=args.reinject)
 
     text = a53_errata.macho_segment(kc, "__TEXT_EXEC")
-    fixed = a53_errata.fix_843419(kc, *text, slot[0] + len(lse_code), slot[1])
+    fixed = a53_errata.fix_843419(kc, *text, inj.off(inline_va + inline), slot[1])
 
     tmp = args.kc_out.with_name(args.kc_out.name + ".tmp")
     tmp.write_bytes(kc)
     os.replace(tmp, args.kc_out)
-    print(f"[PI3-SHIM] shim={len(shim)}B lse_el1={len(lse_code)}B cache={len(cache_code)}B "
+    print(f"[PI3-SHIM] shim={len(shim)}B lse_el1={len(lse_code)}B inline={inline}B simd={len(simd_code)}B cache={len(cache_code)}B "
           f"flagm={len(flagm_code)}B gate={len(gate_code)}B erratum_843419={fixed} -> {args.kc_out}")
 
 

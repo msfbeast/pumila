@@ -153,13 +153,11 @@ static inline int pi3_lse_casp_aligned_try(volatile void *addr, uint32_t reg_byt
     uint64_t o0, o1;
     for (;;) {
         __asm__ volatile("ldaxp %0, %1, [%2]" : "=&r"(o0), "=&r"(o1) : "r"(addr) : "memory");
-        if (o0 != cmp0 || o1 != cmp1) {
-            __asm__ volatile("clrex\ndmb ish" ::: "memory");
-            *old0_out = o0;
-            *old1_out = o1;
-            return 1;
-        }
-        __asm__ volatile("stlxp %w0, %1, %2, [%3]" : "=&r"(tmp) : "r"(new0), "r"(new1), "r"(addr) : "memory");
+        /* A53 LDXP need not read both 64-bit halves atomically. Validate
+         * the reservation with a same-value store even on mismatch. */
+        int match = o0 == cmp0 && o1 == cmp1;
+        __asm__ volatile("stlxp %w0, %1, %2, [%3]" : "=&r"(tmp)
+                         : "r"(match ? new0 : o0), "r"(match ? new1 : o1), "r"(addr) : "memory");
         if (tmp == 0u) {
             __asm__ volatile("dmb ish" ::: "memory");
             *old0_out = o0;

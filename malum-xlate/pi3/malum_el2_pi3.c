@@ -5,6 +5,8 @@
 #include "shadow_mmu.h"
 #include "vgic_bcm2837.h"
 #include "bcm2837_hw.h"
+#include "sd_disk.h"
+#include "smp.h"
 
 #define HCR_VM    (1ULL << 0)
 #define HCR_IMO   (1ULL << 4)
@@ -59,21 +61,100 @@ static void el2_setup_cpu(uint64_t cpu_id) {
     __asm__ volatile("isb");
 }
 
+Pi3Stats pi3_stats;
+
 extern void enter_el1_kernel(uint64_t entry_pa, uint64_t x0_arg);
 
+#ifdef PI3_SECONDARY_PROBE
+/* QEMU raspi3b waits at 0x300 for the armstub8 slot at 0xd8 + 8 * Aff0.
+ * Stop inside the first CPU_ON, without reporting a successful guest start. */
+static uint32_t secondary_ready;
+
+static _Noreturn void probe_secondary(const TrapFrame *tf) {
+    uart_puts_raw("[PI3-SMP] CPU_ON target="); uart_hex_raw(tf->x[1]);
+    uart_puts_raw(" entry="); uart_hex_raw(tf->x[2]);
+    uart_puts_raw(" context="); uart_hex_raw(tf->x[3]); uart_puts_raw("\n");
+    if (tf->x[1] == 1 && tf->x[2] >= PI3_PHYS_BASE && tf->x[2] < PI3_PANIC_PA && !(tf->x[2] & 3u)) {
+        volatile uint64_t *slot = (volatile uint64_t *)0xe0ULL;
+        *slot = PI3_EL2_BASE;
+        __asm__ volatile("dc cvac, %0\ndsb sy\nsev" :: "r"(slot) : "memory");
+        const uint64_t start = bcm_ticks(), limit = bcm_ticks_in_ms(500);
+        while (!__atomic_load_n(&secondary_ready, __ATOMIC_ACQUIRE) && bcm_ticks() - start < limit)
+            __asm__ volatile("yield");
+        uart_puts_raw(__atomic_load_n(&secondary_ready, __ATOMIC_ACQUIRE)
+                      ? "[PI3-SMP] CPU1 reached EL2 with translation enabled\n"
+                      : "[PI3-SMP] CPU1 timeout\n");
+    } else {
+        uart_puts_raw("[PI3-SMP] unexpected target or entry\n");
+    }
+    for (;;) __asm__ volatile("wfe");
+}
+#endif
+
+#if PI3_CPUS > 1
+enum { OFFLINE, STARTING, ONLINE };
+static struct {
+    uint64_t entry, context;
+    unsigned state;
+} handoff[PI3_CPUS];
+
+static int64_t cpu_on(uint64_t id, uint64_t entry, uint64_t context) {
+    if (id >= PI3_CPUS) return -2;
+    if (!id) return -4;
+    if (entry < PI3_PHYS_BASE || entry >= PI3_PANIC_PA || (entry & 3u)) return -9;
+    unsigned expected = OFFLINE;
+    if (!__atomic_compare_exchange_n(&handoff[id].state, &expected, STARTING, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return expected == ONLINE ? -4 : -5;
+    handoff[id].context = context;
+    __atomic_store_n(&handoff[id].entry, entry, __ATOMIC_RELEASE);
+    /* QEMU raspi3b spin table, also used by armstub8. Only CPU 0
+     * initialized the EL2 tables. Secondary entry skips BSS clearing. */
+    volatile uint64_t *slot = (volatile uint64_t *)(0xd8ULL + 8u * id);
+    *slot = PI3_EL2_BASE;
+    __asm__ volatile("dc cvac, %0\ndc cvac, %1\ndsb sy\nsev" ::
+                     "r"(slot), "r"(&handoff[id].entry) : "memory");
+    return 0;
+}
+#endif
+
 void el2_secondary_main(uint64_t cpu_id) {
+#if PI3_CPUS > 1
+    if (cpu_id && cpu_id < PI3_CPUS) {
+        shadow_mmu_init_cpu();
+        el2_setup_cpu(cpu_id);
+        vgic_init_cpu();
+        uint64_t entry = __atomic_load_n(&handoff[cpu_id].entry, __ATOMIC_ACQUIRE);
+        if (entry) {
+            uart_puts_raw("[PI3-SMP] entering XNU cpu="); uart_hex_raw(cpu_id); uart_puts_raw("\n");
+            __atomic_store_n(&handoff[cpu_id].state, ONLINE, __ATOMIC_RELEASE);
+            enter_el1_kernel(entry, handoff[cpu_id].context);
+        }
+    }
+#elif defined(PI3_SECONDARY_PROBE)
+    if (cpu_id == 1) {
+        shadow_mmu_init_cpu();
+        el2_setup_cpu(cpu_id);
+        uint64_t sctlr, hcr;
+        __asm__ volatile("mrs %0, sctlr_el2\nmrs %1, hcr_el2" : "=r"(sctlr), "=r"(hcr));
+        if ((sctlr & 1u) && (hcr & HCR_VM))
+            __atomic_store_n(&secondary_ready, 1u, __ATOMIC_RELEASE);
+    }
+#else
     (void)cpu_id;
+#endif
     for (;;) __asm__ volatile("wfe");
 }
 
-static uint32_t g_sysreg_logs = 0;
-static uint32_t g_el0_logs = 0;
-static uint32_t g_irq_logged = 0;
+static uint32_t g_sysreg_logs[PI3_CPUS];
+static uint32_t g_el0_logs[PI3_CPUS];
+static uint32_t g_el0_unhandled[PI3_CPUS];
 
 void el2_handle_irq(TrapFrame *tf) {
-    (void)tf;
-    if (!g_irq_logged) {
-        g_irq_logged = 1;
+    if ((tf->spsr & 15u) == 0) ++pi3_stats.cpu[cpu_index()].user_irqs;
+    static int logged;
+    if (cpu_index() == 0 && !logged) {
+        logged = 1;
         uart_puts_raw("[PI3-IRQ] first virtual timer IRQ delivered via vGICv2\n");
     }
     vgic_handle_phys_irq();
@@ -84,6 +165,7 @@ void el2_handle_unhandled(TrapFrame *tf) {
     __asm__ volatile("mrs %0, esr_el2" : "=r"(esr));
     __asm__ volatile("mrs %0, far_el2" : "=r"(far));
     bcm_screen_alert();
+    ++pi3_stats.cpu[cpu_index()].faults;
     uart_puts_raw("[PI3-EL2 UNHANDLED] ESR="); uart_hex_raw(esr);
     uart_puts_raw(" ELR="); uart_hex_raw(tf->elr);
     uart_puts_raw(" FAR="); uart_hex_raw(far); uart_puts_raw("\n");
@@ -101,6 +183,7 @@ void el2_handle_sync(TrapFrame *tf) {
     if (ec == 0x24u) {
         if (shadow_mmu_handle_s2_dabt(tf, esr, far, hpfar)) return;
         uint64_t ipa = ((hpfar >> 4) << 12) | (far & 0xfffULL);
+        if (sd_disk_fault(ipa, esr)) return;
         if (vgic_handle_mmio(tf, ipa, esr)) return;
         /* AppleVirtualPlatformARMPE probes hardcoded PV MMIO/string regs in [0x00400000..0x004FFFFF] (RAZ/WI). */
         if (ipa >= 0x00400000ULL && ipa < 0x00500000ULL) {
@@ -130,13 +213,16 @@ void el2_handle_sync(TrapFrame *tf) {
             return;
         }
         if (fid == 0x77770001ULL || fid == 0x77770002ULL) {
-            if (g_el0_logs < 8u) {
-                g_el0_logs++;
+            /* Rewritten instructions are routine: a few are enough. Each one we cannot run crashes a program. */
+            uint32_t *const logs = fid == 0x77770001ULL ? &g_el0_unhandled[cpu_index()] : &g_el0_logs[cpu_index()];
+            if (fid == 0x77770001ULL) ++pi3_stats.cpu[cpu_index()].faults;
+            if (*logs < (fid == 0x77770001ULL ? 32u : 8u)) {
+                ++*logs;
                 uart_puts_raw(fid == 0x77770001ULL ? "[PI3-EL0 UNHANDLED] pc=" : "[PI3-EL0 TIER1] pc=");
                 uart_hex_raw(tf->x[1]);
                 uart_puts_raw(" insn="); uart_hex_raw(tf->x[2]);
                 uart_puts_raw(" arg="); uart_hex_raw(tf->x[3]);
-                if (fid == 0x77770001ULL && g_el0_logs == 1u) {
+                if (fid == 0x77770001ULL && g_el0_unhandled[cpu_index()] == 1u) {
                     uint64_t t0 = 0, tcr = 0, sctlr = 0;
                     __asm__ volatile("mrs %0, ttbr0_el1\nmrs %1, tcr_el1\nmrs %2, sctlr_el1"
                                      : "=r"(t0), "=r"(tcr), "=r"(sctlr));
@@ -178,6 +264,18 @@ void el2_handle_sync(TrapFrame *tf) {
             if (ec == 0x17u) tf->elr += 4;
             return;
         }
+#ifdef PI3_SECONDARY_PROBE
+        if (fid == 0xc4000003ULL) probe_secondary(tf);
+#endif
+#if PI3_CPUS > 1
+        if (fid == 0xc4000003ULL) {
+            tf->x[0] = (uint64_t)cpu_on(tf->x[1], tf->x[2], tf->x[3]);
+        } else if (fid == 0x8400000aULL) {
+            uint64_t op = tf->x[1];
+            tf->x[0] = (op == 0xc4000003ULL || op == 0x84000000ULL || op == 0x8400000aULL ||
+                        op == 0x84000008ULL || op == 0x84000009ULL) ? 0 : UINT64_MAX;
+        } else
+#endif
         if (fid == 0x84000000ULL) {
             tf->x[0] = 0x00010001ULL;
         } else if (fid == 0x84000008ULL || fid == 0x84000009ULL) {
@@ -199,8 +297,8 @@ void el2_handle_sync(TrapFrame *tf) {
         if (shadow_mmu_handle_sysreg(tf, iss)) return;
         uint32_t is_read = iss & 1u;
         uint32_t rt = (iss >> 5) & 31u;
-        if (g_sysreg_logs < 24u) {
-            g_sysreg_logs++;
+        if (g_sysreg_logs[cpu_index()] < 24u) {
+            g_sysreg_logs[cpu_index()]++;
             uart_puts_raw("[PI3-EL2 SYSREG] ");
             uart_puts_raw(is_read ? "MRS " : "MSR ");
             uart_hex_raw(iss);
@@ -212,6 +310,7 @@ void el2_handle_sync(TrapFrame *tf) {
     }
 
     bcm_screen_alert();
+    ++pi3_stats.cpu[cpu_index()].faults;
     uart_puts_raw("\n[PI3-EL2 SYNC] EC="); uart_hex_raw(ec);
     uart_puts_raw(" ESR="); uart_hex_raw(esr);
     uart_puts_raw(" ELR="); uart_hex_raw(tf->elr);
@@ -240,6 +339,7 @@ void el2_main(void) {
     uart_puts_raw(" CNTFRQ="); uart_hex_raw(cntfrq);
     uart_puts_raw(" RAM_END="); uart_hex_raw(mem_end); uart_puts_raw("\n");
     bcm_hardware_test(mem_end);
+    sd_disk_init();
 #ifdef MALUM_PI3_SD
     if (mem_end != 0ULL && mem_end < PI3_MEM_TOP) {
         uart_puts_raw("[PI3-SD] Not enough RAM: this needs a 1 GB Pi 3 with gpu_mem=16 in config.txt. Stopped.\n");
@@ -248,6 +348,7 @@ void el2_main(void) {
 #endif
 
     shadow_mmu_init();
+    sd_disk_map();
     bcm_check_payload();
     vgic_init();
     el2_setup_cpu(0);

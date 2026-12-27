@@ -4,10 +4,12 @@ and boot macOS 27.2.1 (26B131) kernelcache.release.vma2 under QEMU raspi3b."""
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parent
@@ -16,6 +18,7 @@ REPO_ROOT = XLATE_DIR.parent
 sys.path.insert(0, str(XLATE_DIR))
 
 from appledt import DeviceTree, Property  # noqa: E402
+import guest_test  # noqa: E402
 import clang_tools  # noqa: E402
 from nvram import NVRAMBootSpec, empty_bank  # noqa: E402
 
@@ -60,10 +63,10 @@ def unwrap_tc(raw_tc: bytes) -> bytes:
 
 
 def build_el2(work: Path, out_name: str = "vma2_el2_pi3.bin", extra_flags: tuple[str, ...] = ()) -> bytes:
-    el2_work = work / ("el2_pi3_sd" if extra_flags else "el2_pi3")
+    el2_work = work / ("el2_pi3_sd" if "-DMALUM_PI3_SD" in extra_flags else "el2_pi3")
     el2_work.mkdir(parents=True, exist_ok=True)
     sources = [SRC / "malum_el2_pi3.S", SRC / "malum_el2_pi3.c", SRC / "shadow_mmu.c", SRC / "vgic_bcm2837.c",
-               SRC / "bcm2837_hw.c"]
+               SRC / "bcm2837_hw.c", SRC / "sd_disk.c"]
     flags = [
         "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror",
         "-mcpu=cortex-a53", "-mgeneral-regs-only", "-mstrict-align",
@@ -71,7 +74,9 @@ def build_el2(work: Path, out_name: str = "vma2_el2_pi3.bin", extra_flags: tuple
     ]
     script = (SRC / "malum_el2_pi3.ld").read_text()
     if clang_tools.enabled():
-        blob = clang_tools.build(el2_work, sources, flags, script).binary()
+        linked = clang_tools.build(el2_work, sources, flags, script)
+        blob = linked.binary()
+        (work / "el2_symbols.json").write_text(json.dumps(linked.symbols, indent=1, sort_keys=True) + "\n")
     else:
         elf = el2_work / "malum_el2_pi3.elf"
         binf = el2_work / "malum_el2_pi3.bin"
@@ -86,7 +91,11 @@ def build_el2(work: Path, out_name: str = "vma2_el2_pi3.bin", extra_flags: tuple
     return blob
 
 
-def patch_devicetree(tc_len: int, rd_sz: int, freq_hz: int) -> bytes:
+ROOT_MATCH_SYSTEM = (b"<dict><key>IOProviderClass</key><string>AppleAPFSVolume</string><key>IOPropertyMatch</key>"
+                     b"<dict><key>Role</key><array><string>System</string></array></dict></dict>\x00")
+
+
+def patch_devicetree(tc_len: int, rd_sz: int, freq_hz: int, root_volume: str | None = None, *, display: bool = False) -> bytes:
     dt = DeviceTree(DT_IN.read_bytes())
     dt.resolve_placeholders()
 
@@ -158,10 +167,26 @@ def patch_devicetree(tc_len: int, rd_sz: int, freq_hz: int) -> bytes:
         dt.children["/device-tree"].remove("/device-tree/port-virtual-1")
         del dt.nodes["/device-tree/port-virtual-1"]
 
+    if root_volume:
+        # macOS starts from boot-uuid if it is there, before rd=, and Recovery's prebootensurer needs it.
+        # It must be the volume's own UUID.
+        dt.put("/device-tree/chosen", "boot-uuid", root_volume.encode() + b"\x00")
+        dt.put("/device-tree/chosen", "root-matching", ROOT_MATCH_SYSTEM)
+    if display:
+        # For the kernel with the display driver. IOMobileFramebuffer.framework counts the screens here; without
+        # this node WindowServer runs with none and never opens the driver.
+        disp = "/device-tree/arm-io/disp0"
+        dt.nodes[disp] = {"name": Property("name", b"disp0\x00"),
+                          "device_type": Property("device_type", b"display-subsystem\x00"),
+                          "compatible": Property("compatible", b"malum,pi3-display\x00")}
+        dt.children.setdefault("/device-tree/arm-io", []).append(disp)
+        dt.children[disp] = []
     return dt.serialize()
 
 
-def build_boot_args(dt_len: int, top_kd: int, extra_args: str, serial: bool = True) -> bytes:
+def build_boot_args(dt_len: int, top_kd: int, extra_args: str, serial: bool = True, *, cpus: int = 1) -> bytes:
+    if type(cpus) is not int or cpus not in (1, 2, 4) or any(a.startswith("cpus=") for a in extra_args.split()):
+        raise ValueError("expected one CPU count (1, 2 or 4)")
     ba = bytearray(0x1000)
     struct.pack_into("<HH", ba, 0, 2, 2)
     struct.pack_into("<QQQQ", ba, 8, VIRT_BASE, PHYS_BASE, MANAGED_MEM, top_kd)
@@ -171,7 +196,7 @@ def build_boot_args(dt_len: int, top_kd: int, extra_args: str, serial: bool = Tr
     dt_va = VIRT_BASE + (DT_PA - PHYS_BASE)
     struct.pack_into("<Q", ba, 0x60, dt_va)
     struct.pack_into("<I", ba, 0x68, dt_len)
-    cmdline = f"debug=0x14e serial={3 if serial else 0} -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw cpus=1 {extra_args}".strip().encode()
+    cmdline = f"debug=0x14e serial={3 if serial else 0} -v -noprogressonce keepsyms=1 -vm_compressor_wk_sw cpus={cpus} {extra_args}".strip().encode()
     if len(cmdline) > 1023:
         raise SystemExit("cmdline too long")
     ba[0x6C : 0x6C + len(cmdline)] = cmdline
@@ -180,38 +205,80 @@ def build_boot_args(dt_len: int, top_kd: int, extra_args: str, serial: bool = Tr
     return bytes(ba)
 
 
-def build_trustcache(work: Path) -> Path:
+def build_trustcache(work: Path, extra_cdhash: bytes = b"") -> Path:
     raw_tc = unwrap_tc(TC_DEFAULT.read_bytes())
+    if extra_cdhash:
+        raw_tc = guest_test.add_to_trustcache(raw_tc, extra_cdhash)
     path = work / "pi3_trustcache.ext"
     path.write_bytes(struct.pack("<II", 1, 8) + raw_tc if struct.unpack_from("<I", raw_tc, 0)[0] in (1, 2) else raw_tc)
     return path
 
 
-def build_tables(tc_len: int, rd_sz: int, freq_hz: int, serial: bool = True) -> tuple[bytes, bytes]:
+def build_tables(tc_len: int, rd_sz: int, freq_hz: int, serial: bool = True, *, cpus: int = 1) -> tuple[bytes, bytes]:
     """The DeviceTree and boot_args blobs."""
     top_kd = (((RD_PA + rd_sz) if rd_sz else (BA_PA + 0x10000)) + 0x3FFFFF) & ~0x3FFFFF
     dt_blob = patch_devicetree(tc_len, rd_sz, freq_hz)
-    return dt_blob, build_boot_args(len(dt_blob), top_kd, "rd=disk0s1 -s" if rd_sz else "", serial)
+    return dt_blob, build_boot_args(len(dt_blob), top_kd, "rd=disk0s1 -s" if rd_sz else "", serial, cpus=cpus)
+
+
+def build_smp_kernel(work: Path) -> Path:
+    # The ordinary kernel contains a uniprocessor fallback for split atomics.
+    kc = work / "smp.img"
+    subprocess.run([sys.executable, str(SRC / "pi3_el1_shim.py"), "--smp", "--work-dir", work,
+                    "--kc-in", WORK / "vma2_arm64_pi3.img", "--kc-out", kc], check=True)
+    return kc
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--kc", type=Path, default=KC_DEFAULT)
     ap.add_argument("--with-ramdisk", action="store_true")
-    ap.add_argument("--timeout", type=int, default=10)
+    ap.add_argument("--timeout", type=int, help="boot deadline in seconds")
     ap.add_argument("--freq-hz", type=int, default=62500000)
+    ap.add_argument("--cpus", type=int, choices=(1, 2, 4), default=1)
+    ap.add_argument("--probe-secondary", action="store_true", help="stop at secondary EL2 initialization")
+    ap.add_argument("--stress-seconds", type=int, help="verify the shell with repeated fork, allocation and arithmetic checks")
+    ap.add_argument("--workers", type=int, choices=(1, 2, 4), help="fixed worker count for comparisons (default: CPUs)")
     args = ap.parse_args()
+    if args.workers and args.stress_seconds is None:
+        ap.error("--workers requires --stress-seconds")
+    if args.stress_seconds is not None and (args.stress_seconds < 0 or not args.with_ramdisk or args.probe_secondary):
+        ap.error("stress requires a normal RAMDisk boot and nonnegative duration")
+    if args.timeout is None:
+        args.timeout = 60 if args.stress_seconds is not None else 10
+    if args.timeout < 1:
+        ap.error("--timeout must be positive")
+    if args.probe_secondary and (args.cpus != 2 or not args.with_ramdisk):
+        ap.error("secondary probe requires --cpus 2 --with-ramdisk")
+    if args.cpus > 1 and not args.with_ramdisk:
+        ap.error("secondary CPUs currently require a RAMDisk boot")
+    if args.cpus > 1 and not args.probe_secondary and args.kc != KC_DEFAULT:
+        ap.error("SMP requires the aligned-atomics shim built from the translated kernel")
 
-    WORK.mkdir(parents=True, exist_ok=True)
-    el2_blob = build_el2(WORK)
+    work = WORK
+    if args.cpus > 1 or args.stress_seconds is not None:
+        parent = WORK / "smp" / str(args.cpus)
+        parent.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix="probe-" if args.probe_secondary else "boot-", dir=parent))
+    work.mkdir(parents=True, exist_ok=True)
+    flags = ()
+    if args.probe_secondary:
+        flags = ("-DPI3_SECONDARY_PROBE",)
+    elif args.cpus > 1:
+        flags = (f"-DPI3_CPUS={args.cpus}",)
+        args.kc = build_smp_kernel(work)
+    el2_blob = build_el2(work, extra_flags=flags)
     print(f"[PI3-BUILD] vma2_el2_pi3.bin: {len(el2_blob)} bytes")
 
-    tc_path = build_trustcache(WORK)
-    rd_sz = RD_DEFAULT.stat().st_size if args.with_ramdisk else 0
-    dt_blob, ba_blob = build_tables(tc_path.stat().st_size, rd_sz, args.freq_hz)
-    dt_path = WORK / "vma2_pi3.dt"
+    ramdisk, cdhash = RD_DEFAULT, b""
+    if args.stress_seconds is not None:
+        ramdisk, cdhash = guest_test.build(WORK / "smp/guest", RD_DEFAULT)
+    tc_path = build_trustcache(work, cdhash)
+    rd_sz = ramdisk.stat().st_size if args.with_ramdisk else 0
+    dt_blob, ba_blob = build_tables(tc_path.stat().st_size, rd_sz, args.freq_hz, cpus=args.cpus)
+    dt_path = work / "vma2_pi3.dt"
     dt_path.write_bytes(dt_blob)
-    ba_path = WORK / "vma2_pi3_boot_args.bin"
+    ba_path = work / "vma2_pi3_boot_args.bin"
     ba_path.write_bytes(ba_blob)
 
     cmd = [
@@ -219,20 +286,25 @@ def main() -> None:
         "-M", "raspi3b",
         "-display", "none",
         "-serial", "stdio",
-        "-kernel", str(WORK / "vma2_el2_pi3.bin"),
+        "-kernel", str(work / "vma2_el2_pi3.bin"),
         "-device", f"loader,file={tc_path},addr={TC_PA:#x},force-raw=on",
         "-device", f"loader,file={args.kc},addr={KC_PA:#x},force-raw=on",
         "-device", f"loader,file={dt_path},addr={DT_PA:#x},force-raw=on",
         "-device", f"loader,file={ba_path},addr={BA_PA:#x},force-raw=on",
     ]
     if rd_sz:
-        cmd += ["-device", f"loader,file={RD_DEFAULT},addr={RD_PA:#x},force-raw=on"]
+        cmd += ["-device", f"loader,file={ramdisk},addr={RD_PA:#x},force-raw=on"]
 
-    log_path = WORK / "qemu_pi3.log"
+    log_path = work / "qemu_pi3.log"
     print(f"[QEMU-PI3] Booting {args.kc.name} on raspi3b (timeout {args.timeout}s, log={log_path})...", flush=True)
+    if args.stress_seconds is not None:
+        import smp_check
+        smp_check.run(cmd, log_path, args.cpus, args.stress_seconds, args.timeout, args.kc, ramdisk,
+                      args.workers or args.cpus)
+        return
     with open(log_path, "wb") as lf:
         try:
-            subprocess.run(cmd, timeout=args.timeout, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT)
+            subprocess.run(cmd, timeout=args.timeout, stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT, check=True)
         except subprocess.TimeoutExpired:
             pass
     try:
@@ -248,6 +320,12 @@ def main() -> None:
     else:
         sys.stdout.write(raw_log + "\n")
     sys.stdout.flush()
+    if args.probe_secondary:
+        if "[PI3-SMP] CPU1 reached EL2 with translation enabled" not in raw_log or "panic(" in raw_log:
+            raise SystemExit(f"secondary CPU checkpoint failed; see {log_path}")
+    elif args.with_ramdisk and ("localhost:/ root#" not in raw_log or "panic(" in raw_log or
+                                "[PI3-EL2 SYNC]" in raw_log or "[PI3-EL2 UNHANDLED]" in raw_log):
+        raise SystemExit(f"RAMDisk failed to reach a healthy root prompt; see {log_path}")
 
 
 if __name__ == "__main__":
