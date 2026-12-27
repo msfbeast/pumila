@@ -1214,6 +1214,20 @@ static void rv_ws_clear_targets(MalumV3DRenderCommandEncoder *e) {
     for (unsigned i = 0; i < e->_targets; ++i)
         clears |= e->_loads[i] == 2 && (i ? e->_moreTex[i - 1] : e->_colorTex);
     if (!clears) return;
+    if (malum_cpu_only()) {
+        for (unsigned i = 0; i < e->_targets; ++i) {
+            MalumV3DTexture *t = i ? e->_moreTex[i - 1] : e->_colorTex;
+            if (e->_loads[i] != 2 || !t) continue;
+            const float c[4] = {(float)e->_clears[i][0], (float)e->_clears[i][1], (float)e->_clears[i][2],
+                                (float)e->_clears[i][3]};
+            if (!rv_cpu_clear(t, t->_width, t->_height, c))
+                rv_ws_air_log("colour attachment %u (pf=%lu) not cleared", i, (unsigned long)t->_pixelFormat);
+            else
+                e->_cpuWrote = YES;
+        }
+        memset(e->_loads, 1, sizeof(e->_loads));
+        return;
+    }
     struct mfcs_texture mt;
     char err[360] = "";
     rv_app_tex(&mt, e->_colorTex, NULL);

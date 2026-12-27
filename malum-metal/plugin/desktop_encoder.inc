@@ -186,6 +186,84 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
     return NULL;
 }
 
+static MalumBrimImage rv_brim_image(const MalumV3DTexture *t) {
+    if (!t) return (MalumBrimImage){0};
+    return (MalumBrimImage){t->_contents, t->_alphaContents, t->_bytesLen,     t->_pitch,      t->_alphaLen,
+                            t->_alphaPitch, t->_pixelFormat, (int)t->_width, (int)t->_height};
+}
+
+/* Diagnostics: what a texture holds, so that two log lines show whether a draw changed it. */
+typedef struct {
+    uint32_t sum, opaque, clear;
+} RvTexSum;
+static RvTexSum rv_tex_sum(const MalumV3DTexture *t) {
+    RvTexSum s = {2166136261u, 0, 0};
+    const MalumBrimImage image = rv_brim_image(t);
+    if (!malum_can_read(image.format) || !malum_brim_fits(&image, malum_bpp(image.format))) return s;
+    for (int y = 0; y < image.height; ++y) {
+        const size_t at = (size_t)y * image.alpha_pitch;
+        const uint8_t *alpha = image.alpha && at + (size_t)image.width <= image.alpha_length ? image.alpha + at : NULL;
+        for (int x = 0; x < image.width; ++x) {
+            const uint32_t c =
+                malum_read_alpha(image.base + (size_t)y * image.pitch, alpha, (size_t)x, image.format);
+            s.sum = (s.sum ^ c) * 16777619u;
+            s.opaque += c >> 24 == 255;
+            s.clear += c >> 24 == 0;
+        }
+    }
+    return s;
+}
+static void rv_log_texture(const char *what, const MalumV3DTexture *t) {
+    if (!t) return;
+    const RvTexSum s = rv_tex_sum(t);
+    RV_LOG("   %s id=%llu surface=%u %lux%lu pf=%lu pitch=%lu mark=%d sum=%08x opaque=%u clear=%u", what,
+           (unsigned long long)rv_tex_root((MalumV3DTexture *)t)->_resId,
+           t->_iosurface ? (unsigned)IOSurfaceGetID(t->_iosurface) : 0u, (unsigned long)t->_width,
+           (unsigned long)t->_height, (unsigned long)t->_pixelFormat, (unsigned long)t->_pitch,
+           rv_cs_dirty(t->_contents), s.sum, s.opaque, s.clear);
+}
+
+/* Fragment buffer 'slot'. */
+static const uint8_t *rv_enc_fbuf(const MalumV3DRenderCommandEncoder *e, NSUInteger slot, NSUInteger *length) {
+    if (e->_fragmentData[slot].length) {
+        *length = e->_fragmentData[slot].length;
+        return malum_inline_bytes(&e->_fragmentData[slot]);
+    }
+    const MalumV3DBuffer *b = e->_fbufs[slot];
+    if (!b || !b->_contents || e->_foffs[slot] >= b->_length) return NULL;
+    *length = b->_length - e->_foffs[slot];
+    return (const uint8_t *)b->_contents + e->_foffs[slot];
+}
+/* RV_FS_BRIM_*: textures and arguments of this draw. 0: something is missing or in a format not known here. */
+static int rv_brim_setup(const MalumV3DRenderCommandEncoder *e, RvRaster *R, const MalumV3DTexture *t0,
+                         const MalumV3DTexture *t1) {
+    const int first = R->fs == RV_FS_BRIM_INIT;
+    NSUInteger length = 0;
+    const uint8_t *u = rv_enc_fbuf(e, 1, &length);
+    R->brimPicture = rv_brim_image(first ? t0 : t1);
+    if (!malum_can_read(R->brimPicture.format) ||
+        !malum_brim_fits(&R->brimPicture, malum_bpp(R->brimPicture.format)))
+        return 0;
+    if (!first) {
+        R->brimIndex = rv_brim_image(t0);
+        if (!malum_brim_fits(&R->brimIndex, malum_brim_index_size(R->brimIndex.format))) return 0;
+    }
+    if (R->fs == RV_FS_BRIM_OUTLINE) {
+        if (!malum_brim_style(&R->brimStyle, u, length)) return 0;
+        const uint8_t *gain = rv_enc_fbuf(e, 6, &length);
+        R->brimGain = gain && length >= 2 ? malum_brim_half(gain) : 1;
+        return R->brimGain >= 0 && R->brimGain < 16;
+    }
+    /* BrimInitUniforms {threshold}, BrimJumpUniforms {jump, offset, threshold} */
+    if (!malum_brim_index_size(R->dstPf) || !u || length < (first ? 2u : 6u)) return 0;
+    const float jump = first ? 0 : malum_brim_half(u), offset = first ? 0 : malum_brim_half(u + 2);
+    R->brimStyle.threshold = malum_brim_half(u + (first ? 0 : 4));
+    if (!(jump >= 0 && jump < 16384) || !(offset >= 0 && offset < 16384)) return 0;
+    R->brimJump = (uint32_t)jump;
+    R->brimStyle.offset = (float)(uint32_t)offset;
+    return 1;
+}
+
 /* Execute one WindowServer draw exactly on the CPU. Returns NO only when the pipeline is not
  * understood at all (then the legacy heuristic compositor handles it). */
 - (BOOL)_rvDraw:(NSUInteger)pt
@@ -1177,10 +1255,11 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         /* skip draws that sample storage last written by a compute kernel we did not run */
         int d0 = tex0 && rv_cs_dirty(tex0->_contents), d1 = tex1 && rv_cs_dirty(tex1->_contents);
         int uses0 = (R.fs == RV_FS_TEX || R.fs == RV_FS_TEX_ALPHA || R.fs == RV_FS_TEX_MASK ||
-                     R.fs == RV_FS_SHADOW_ALPHA || R.fs == RV_FS_VBLUR || R.fs == RV_FS_BLUR ||
+                     R.fs == RV_FS_SHADOW_ALPHA || R.fs == RV_FS_VBLUR || R.fs == RV_FS_BLUR || pso->_rvBrim ||
                      (R.fs == RV_FS_QC && RV_IN_TEXTURED(R.qcIn0)));
         int uses1 =
-            (R.fs == RV_FS_TEX_MASK || R.fs == RV_FS_GLASS_TEX ||
+            (R.fs == RV_FS_TEX_MASK || R.fs == RV_FS_GLASS_TEX || R.fs == RV_FS_BRIM_JUMP ||
+             R.fs == RV_FS_BRIM_OUTLINE ||
              (R.fs == RV_FS_QC && (R.qcOp != RV_OP_IMG || R.texFn == RV_TF_MIX) && RV_IN_TEXTURED(R.qcIn1)));
         /* a draw that reads the destination must not post-process storage we never filled (e.g. a
          * colour matrix over an un-run blur): it would mark the garbage as valid */
@@ -1438,6 +1517,14 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
             rv_note_skip(pso, "(blur)", _colorTex->_width, _colorTex->_height);
             return YES;
         }
+    } else if (pso->_rvBrim) {
+        if (!rv_brim_setup(self, &R, tex0, tex1)) {
+            if (verts != stackVerts) free(verts);
+            if (vok != stackOk) free(vok);
+            ++gRvStatSkips;
+            rv_note_skip(pso, "(brim)", _colorTex->_width, _colorTex->_height);
+            return YES;
+        }
     } else if (R.fs == RV_FS_GLASS_TEX) {
         R.hasT1 = rv_tex_from(&R.t1, tex1, _fragSamp[s1Slot]);
         if (!R.hasT1) {
@@ -1523,7 +1610,7 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
     }
 
     /* ---- GPU (mfws), else rasterise on the CPU ---- */
-    const int gpuDraw = rv_gpu_try(_colorTex, &R, verts, vok, cnt, pt, tex0, tex1);
+    const int gpuDraw = !pso->_rvBrim && rv_gpu_try(_colorTex, &R, verts, vok, cnt, pt, tex0, tex1);
     if (traceShapes && (ptIn <= 2u || (R.fs == RV_FS_QC && R.qcOp == RV_OP_VCM))) {
         RV_LOG("shape route dst=%llu src=%llu ff=%.32s clip=%d,%d..%d,%d gpu=%d vertices=%lu",
                (unsigned long long)rv_tex_root(_colorTex)->_resId,
@@ -1581,6 +1668,11 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
     rv_tex_sync_for_cpu(_colorTex);
     rv_tex_sync_for_cpu(tex0);
     rv_tex_sync_for_cpu(tex1);
+    if (sRvDbgAll) {
+        rv_log_texture("t0", tex0);
+        rv_log_texture("t1", tex1);
+        rv_log_texture("before", _colorTex);
+    }
     uint32_t tris = 0;
     if (R.clipX0 < R.clipX1 && R.clipY0 < R.clipY1) {
         if (pt == 3u) {
@@ -1613,6 +1705,11 @@ static inline const uint8_t *rv_enc_vbuf(MalumV3DRenderCommandEncoder *e, NSUInt
         rv_tex_mark_cpu_wrote(_colorTex);
         _cpuWrote = YES;
         if (_cb && _colorTex == _cb->_presentTex) _cb->_cpuWrotePresent = YES;
+    }
+    if (sRvDbgAll) {
+        RV_LOG("   drew %.24s triangles=%u pixels=%llu", pso->_fragName ? [pso->_fragName UTF8String] : "-", tris,
+               (unsigned long long)R.pixels);
+        rv_log_texture("after", _colorTex);
     }
     ++gRvStatDraws;
     gRvStatTris += tris;

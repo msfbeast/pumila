@@ -155,13 +155,17 @@ Based on [Cam396/ProjectMalum](https://github.com/Cam396/ProjectMalum). See `LIC
 An experiment that has only run in QEMU, with a trimmed copy of the macOS Recovery system on an emulated SD card. On four
 cores WindowServer sets up the 800x480 screen, macOS starts its graphical session, and Recovery's startup screen (Boot
 Picker: Options, Shut Down, Restart) is complete about nine minutes into the boot. A click on Options and
-Continue starts the Language Chooser, whose window stays black for a reason not found yet. There is no login window or
-desktop, and none of this has run on a real board.
+Continue starts the Language Chooser, which is drawn in full about four minutes later. A click on a language selects it,
+though the screen may take several seconds to show it. There is no login window or desktop, and none of this has run on a
+real board.
 
 - `make gui` adds the display driver from `malum-kext/` to the kernel; `malum_pi3=1` starts it. It copies each frame
   WindowServer submits to the firmware's framebuffer, converting from 16-bit floats, and never touches Pi 5 hardware.
 - `malum-metal/cpu/build_cpu_plugin.py` builds a Metal plug-in without its GPU half. WindowServer needs a Metal device,
-  and this one draws on the CPU. Other programs get none.
+  and this one draws on the CPU. Other programs get none. QuartzCore draws a window with a border in steps: its shape
+  into one texture, the shape's outline (`brim_*` shaders), a blurred shadow, then window and border together.
+  `malum-metal/cpu/` has these for the CPU; a step it lacks is skipped, and the skipped last one used to leave
+  the window black with old pointers in it. `tests/test_cpu_window.py` and `tests/test_cpu_blur.py` check them.
 - `patch_devicetree(display=True)` adds a `display-subsystem` node. Without it WindowServer runs with no screen.
 - `malum-kext/usb_dwc2.cpp` is a small polled driver for the Pi 3's USB controller (DWC2), for mice, keyboards and hubs.
   `malum_pi3=1` starts it too. QEMU's mouse moves the pointer; on a board nothing has been tried. The board's own hub is

@@ -275,34 +275,6 @@ static int rv_trace_on(void) {
         }                                                                                                    \
     } while (0)
 static int gRvForceLegacy = -1; /* -1 = not decided yet (env), 1 = legacy heuristic compositor */
-/* Texture memory last written by a QuartzCore compute kernel we do not execute (keyed by contents
- * pointer, so texture views of the same storage match). */
-static const void *gRvCsDirty[24];
-static int rv_cs_dirty(const void *p) {
-    if (!p) return 0;
-    for (int i = 0; i < 24; ++i)
-        if (gRvCsDirty[i] == p) return 1;
-    return 0;
-}
-static void rv_cs_mark(const void *p, int dirty) {
-    if (!p) return;
-    int freeSlot = -1;
-    for (int i = 0; i < 24; ++i) {
-        if (gRvCsDirty[i] == p) {
-            if (!dirty) gRvCsDirty[i] = NULL;
-            return;
-        }
-        if (!gRvCsDirty[i] && freeSlot < 0) freeSlot = i;
-    }
-    if (dirty) {
-        if (freeSlot < 0) {
-            for (int i = 0; i < 23; ++i)
-                gRvCsDirty[i] = gRvCsDirty[i + 1];
-            freeSlot = 23;
-        }
-        gRvCsDirty[freeSlot] = p;
-    }
-}
 static uint32_t gRvStatDraws = 0, gRvStatSkips = 0, gRvStatLegacy = 0, gRvStatTris = 0;
 static uint64_t gRvStatPixels = 0, gRvStatTicks = 0;
 /* Per-present histogram of skipped pipelines (diagnostics: which effects are missing on screen). */
@@ -320,6 +292,7 @@ static void rv_glass_trace_cs(const char *name, const char *route, MalumV3DTextu
 static void rv_glass_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void rv_note_skip(const void *pso, const char *name, NSUInteger w, NSUInteger h) {
     if (rv_glass_trace_on()) rv_glass_log("S %s on %lux%lu", name ? name : "-", w, h);
+    if (rv_trace_on()) RV_LOG("S %s on %lux%lu", name ? name : "-", w, h);
     for (int i = 0; i < gRvSkipCount; ++i)
         if (gRvSkipTab[i].pso == pso) {
             ++gRvSkipTab[i].n;
@@ -396,6 +369,10 @@ static const char *rv_fs_name(int fs) {
         return "vblur";
     case RV_FS_BLUR:
         return "blur";
+    case RV_FS_BRIM_INIT:
+    case RV_FS_BRIM_JUMP:
+    case RV_FS_BRIM_OUTLINE:
+        return "brim";
     default:
         return "skip";
     }
@@ -510,6 +487,15 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
         qc = 1;
         pso->_rvTexMatrix = isSdfVert ? 0 : 1;
         pso->_rvGlassTint = isSdfVert ? 2 : 3;
+    } else if (malum_cpu_only() && pso->_rvVdValid &&
+               ((!strcmp(fn, "brim_init_lph") && !strcmp(vn, "std_vert1_lph")) ||
+                ((!strcmp(fn, "brim_jump_lph") || !strcmp(fn, "brim_outline_lph")) &&
+                 !strcmp(vn, "variable_blur_vert_lph")))) {
+        /* a window's outline and the window in it; with a GPU these run from their AIR */
+        vs = RV_VS_QC_SPC;
+        qc = 1;
+        pso->_rvTexMatrix = 1;
+        pso->_rvBrim = fn[5] == 'i' ? RV_FS_BRIM_INIT : fn[5] == 'j' ? RV_FS_BRIM_JUMP : RV_FS_BRIM_OUTLINE;
     } else if (rv_contains(vn, "_vert") || malum_has_prefix(vn, "read_surf")) {
         /* No built-in renderer. WindowServer runs the installed functions via AIR. */
         vs = RV_VS_SKIP;
@@ -522,6 +508,8 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
     } else if (qc) {
         if (pso->_rvBlurTaps != 0) {
             fs = RV_FS_BLUR;
+        } else if (pso->_rvBrim) {
+            fs = pso->_rvBrim;
         } else if (strcmp(fn, "variable_blur_frag_lph") == 0) {
             fs = RV_FS_VBLUR;
         } else if (malum_has_prefix(fn, "glass_") && rv_contains(fn, "background") && !sNoGlass) {

@@ -91,6 +91,27 @@ static void rv_cs_tex_writeback(MalumV3DTexture *t) {
     memcpy(t->_contents, t->_csMirMap, t->_csMirLen);
 }
 
+/* rv_gpu_cs_run_blur without a GPU. Not run: the output is marked and every draw that reads it is skipped. */
+static int rv_cpu_cs_run_blur(const char *fn, MalumV3DTexture *src, MalumV3DTexture *dst, const uint8_t *u,
+                              NSUInteger ul) {
+    MalumBlur blur;
+    if (!src || !dst || !src->_contents || !dst->_contents || src->_contents == dst->_contents ||
+        dst->_ioLockOpts == 1u || !malum_blur_parse(&blur, fn, u, ul))
+        return 0;
+    MalumV3DTexture *const tex[2] = {src, dst};
+    MalumBlurImage image[2];
+    for (int k = 0; k < 2; ++k) {
+        const NSUInteger pf = tex[k]->_pixelFormat;
+        if (pf != 80u && pf != 81u && pf != 115u) return 0;
+        rv_tex_sync_for_cpu(tex[k]);
+        image[k] = (MalumBlurImage){tex[k]->_contents, tex[k]->_bytesLen, tex[k]->_pitch,
+                                    (int)tex[k]->_width, (int)tex[k]->_height, pf == 115u};
+    }
+    if (!malum_blur_run(&blur, &image[0], &image[1], dst->_contents)) return 0;
+    rv_tex_mark_cpu_wrote(dst);
+    return 1;
+}
+
 @implementation MalumV3DComputeCommandEncoder
 MALUM_COMMAND_ERRORS("compute command encoder")
 - (void)rvUnsupported:(const char *)m {
@@ -667,6 +688,14 @@ fail:
             MalumV3DTexture *t0 = _boundTexs[0], *t1 = _boundTexs[1];
             int done = 0;
             if (!strcmp(cfn, "compute_clear") && t0 && t0->_contents) {
+                static const float zero[4];
+                if (malum_cpu_only()) {
+                    /* each group of threads writes its own block; what no group covers stays as it is */
+                    if (t0->_rvKind != RV_TEX_2D ||
+                        !rv_cpu_clear(t0, grid.width * tg.width, grid.height * tg.height, zero))
+                        rv_cs_mark(t0->_contents, 1);
+                    return;
+                }
                 /* no GPU clear: t0 holds stale data, marked like the output of any kernel not run */
                 rv_cs_mark(t0->_contents, rv_gpu_clear(t0, 0.0f, 0.0f, 0.0f, 0.0f) ? 0 : 1);
                 return;
@@ -706,9 +735,14 @@ fail:
                         done = rv_gpu_cs_capture_ds(t0, t1, u, ul, u9, ul9);
                     }
                 } else {
-                    done = rv_gpu_cs_run_blur(cfn, t0, t1, u, ul);
+                    done = malum_cpu_only() ? rv_cpu_cs_run_blur(cfn, t0, t1, u, ul)
+                                            : rv_gpu_cs_run_blur(cfn, t0, t1, u, ul);
                 }
             }
+            if (rv_trace_on())
+                RV_LOG("C %s run=%d src=%lux%lu pf=%lu dst=%lux%lu pf=%lu", cfn, done, t0 ? t0->_width : 0ul,
+                       t0 ? t0->_height : 0ul, t0 ? t0->_pixelFormat : 0ul, t1 ? t1->_width : 0ul,
+                       t1 ? t1->_height : 0ul, t1 ? t1->_pixelFormat : 0ul);
             if (done) {
                 rv_cs_mark(t1->_contents, 0);
                 return;

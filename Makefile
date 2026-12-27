@@ -33,6 +33,8 @@ test:
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_lse_inline.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_display.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_dwc2_host.py -v
+	$(PYTHON) -m unittest discover -s tests -p test_cpu_blur.py -v
+	$(PYTHON) -m unittest discover -s tests -p test_cpu_window.py -v
 
 audit:
 	$(PYTHON) scripts/audit_repo.py

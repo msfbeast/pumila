@@ -347,7 +347,12 @@ static BOOL rv_ws_more_targets(MalumV3DRenderCommandEncoder *e, id atts) {
                     MALUM_SHELL_LOG("renderEnc clear %lux%lu(p%lu,io=%p) bgra=0x%08x",
                                     (unsigned long)tex->_width, (unsigned long)tex->_height,
                                     (unsigned long)tex->_pixelFormat, tex->_iosurface, bgra);
-                    if (gIsWindowServer &&
+                    const float clear[4] = {(float)cc.red, (float)cc.green, (float)cc.blue, (float)cc.alpha};
+                    if (gIsWindowServer && malum_cpu_only() &&
+                        rv_cpu_clear(tex, tex->_width, tex->_height, clear)) {
+                        e->_cpuWrote = YES;
+                        if (tex == _presentTex) _cpuWrotePresent = YES;
+                    } else if (gIsWindowServer &&
                         rv_gpu_clear(tex, (float)cc.red, (float)cc.green, (float)cc.blue, (float)cc.alpha)) {
                         rv_cs_mark(tex->_contents, 0);
                     } else {

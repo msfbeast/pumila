@@ -508,6 +508,7 @@ struct RvFcVal {
     int _rvUnbounded;   /* output stage "X...u" (UberShader unbounded_range): RGB not clamped to [0, 1] */
     int _rvIgnoreColor; /* "Timg" (tfn=1) / "Tc33" (tfn=18): stage ignores vertex colour */
     int _rvBlurTaps;    /* != 0: QuartzCore blur/downsample fragment pass (tap layout in _rvBlurKind) */
+    int _rvBrim;        /* RV_FS_BRIM_*, or 0 */
     int _rvBlurKind;    /* RV_BLUR_*: how the real shader reads DownsampleBlurUniforms / NarrowBlurUniforms */
     int _rvLogged;
     uint64_t

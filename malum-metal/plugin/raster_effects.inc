@@ -482,6 +482,8 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
         float p = 0.5f * (pu + pv);
         return rv_cov_bgra(rv_edge_cov(1.0f - r, p));
     }
+    case RV_IN_SUP:
+        return rv_cov_bgra(malum_supercircle(u, v, pu, pv, R->stArg[stage & 1]));
     case RV_IN_SQR: {
         float au = u < 0.0f ? -u : u, av = v < 0.0f ? -v : v;
         return rv_cov_bgra(rv_edge_cov(1.0f - au, pu) * rv_edge_cov(1.0f - av, pv));

@@ -126,6 +126,20 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
         int fastBgra = (R->dstPf == 80u || R->dstPf == 81u) && R->wmask == 15u && !R->plusD && !R->needDst &&
                        !R->blendFn;
 
+        if (R->fs == RV_FS_BRIM_INIT || R->fs == RV_FS_BRIM_JUMP) {
+            const float threshold = R->brimStyle.threshold;
+            for (int i = 0; i < n; ++i) {
+                uint32_t at[2];
+                const float u = (float)i * du0x + u0, v = (float)i * dv0x + v0;
+                if (R->fs == RV_FS_BRIM_INIT)
+                    malum_brim_init(&R->brimPicture, threshold, u, v, px0 + i, py, at);
+                else
+                    malum_brim_jump(&R->brimIndex, &R->brimPicture, (float)i * du1x + u1, (float)i * dv1x + v1,
+                                    px0 + i, py, R->brimJump, (uint32_t)R->brimStyle.offset, threshold, at);
+                malum_brim_store(row + (size_t)(px0 + i) * dbpp, R->dstPf, at);
+            }
+            continue;
+        }
         if (R->texFn == RV_TF_CM4 && R->unbounded && R->dstPf == 115u && !R->blendOn &&
             R->blendFn == RV_BF_NONE && !R->plusD) {
             for (int i = 0; i < n; ++i) {
@@ -296,6 +310,7 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
                 continue;
             }
         }
+        const float uStart = u0, vStart = v0, sStart = u1, tStart = v1;
         for (int i = 0; i < n; ++i) {
             int px = px0 + i;
             uint32_t mr, mg, mb, ma;
@@ -421,6 +436,14 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
             case RV_FS_BLUR:
                 src = rv_blur_pixel(R, u0, v0);
                 break;
+            case RV_FS_BRIM_OUTLINE: {
+                const float f = (float)i;
+                float c[4];
+                malum_brim_outline(&R->brimIndex, &R->brimPicture, &R->brimStyle, f * du0x + uStart, f * dv0x + vStart,
+                                   f * du1x + sStart, f * dv1x + tStart, R->brimGain, c);
+                src = rv_pack_premul(c);
+                break;
+            }
             case RV_FS_GLASS: {
                 /* frosted platter: light tint inside the rounded rect, brighter 1px rim */
                 float cov = 1.0f, rim = 0.0f;

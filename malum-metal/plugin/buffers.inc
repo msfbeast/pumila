@@ -392,6 +392,18 @@ extern int mfws_submit_async(void);
 extern uint64_t mfws_submit_nowait(void);
 extern int mfws_wait_job(uint64_t seq);
 static BOOL rv_gpu_clear(MalumV3DTexture *dstTex, float r, float g, float b, float a);
+/* The same without a GPU, for the top left width x height pixels. NO: a format it does not know, nothing was written.
+ * A clear of the whole texture ends its "not run" mark; a smaller one leaves the mark as it is. */
+static BOOL rv_cpu_clear(MalumV3DTexture *t, NSUInteger width, NSUInteger height, const float rgba[4]) {
+    if (!t || !t->_contents || t->_ioLockOpts == 1u || !width || !height) return NO;
+    rv_tex_sync_for_cpu(t);
+    const MalumClearTarget target = {t->_contents,   t->_alphaContents, t->_bytesLen,    t->_pitch, t->_alphaLen,
+                                     t->_alphaPitch, t->_pixelFormat,   t->_width, t->_height};
+    if (!malum_clear_run(&target, width, height, rgba)) return NO;
+    rv_tex_mark_cpu_wrote(t);
+    if (width >= t->_width && height >= t->_height) rv_cs_mark(t->_contents, 0);
+    return YES;
+}
 static BOOL rv_gpu_blit_tex(MalumV3DTexture *src, NSUInteger sx, NSUInteger sy, NSUInteger w, NSUInteger h,
                             MalumV3DTexture *dst, NSUInteger dx, NSUInteger dy);
 static int rv_gpu_cs_capture_ex(MalumV3DTexture *src, MalumV3DTexture *dst, const uint8_t *u, NSUInteger ul,

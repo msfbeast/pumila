@@ -38,6 +38,10 @@ enum {
     RV_FS_BLUR = 10, /* downsample_N_frag_lph / single_pass_blur_3_lph multi-tap blur */
     RV_FS_GLASS_TEX =
         11, /* Liquid Glass with SDF texture (t1) + blurred backdrop (t0), e.g. glass_background_cr_lph */
+    /* window outline without a GPU (cpu/brim.h); t0 of the last two = closest edge pixels, t1 = the window */
+    RV_FS_BRIM_INIT = 12,
+    RV_FS_BRIM_JUMP = 13,
+    RV_FS_BRIM_OUTLINE = 14, /* draws the window itself, with its border and rim */
 };
 /* QuartzCore texture-stage ops ("T<op>") and inputs ("_I<in>") */
 /* RV_OP_PNC "pnc" (14): colour * in0.a * (1 - in1.a)          (window shadow outside the window shape)
@@ -161,6 +165,10 @@ typedef struct {
     float
         glassMlc;  /* RV_FS_GLASS_TEX: GlassBackgroundUniformsExt face_color_matrix_max_luma_complement @16 */
     int glassCmOk; /* RV_FS_GLASS_TEX: 1 if glassCm/glassOp decoded validly */
+    MalumBrimImage brimIndex, brimPicture; /* RV_FS_BRIM_* */
+    MalumBrimStyle brimStyle;              /* threshold and offset: of all three */
+    uint32_t brimJump;
+    float brimGain; /* edr_scale (fragment buffer 6, half) */
     uint64_t pixels;
 } RvRaster;
 
