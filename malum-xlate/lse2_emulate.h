@@ -125,16 +125,24 @@ static inline int lse2_usable(uint64_t par) {
 }
 
 static inline uint32_t lse2_user_read(uint64_t va, uint64_t v[2], uint32_t pair) {
+#ifndef MALUM_PI3
     __asm__ volatile("msr pan, #0" ::: "memory");
+#endif
     const uint32_t fault = malum_user_read((const void *)va, v, pair);
+#ifndef MALUM_PI3
     __asm__ volatile("msr pan, #1" ::: "memory");
+#endif
     return fault;
 }
 static inline uint32_t lse2_user_cas(uint64_t va, uint64_t old[2], const uint64_t new_value[2],
                                      uint32_t pair) {
+#ifndef MALUM_PI3
     __asm__ volatile("msr pan, #0" ::: "memory");
+#endif
     const uint32_t fault = malum_user_cas((void *)va, old, new_value, pair);
+#ifndef MALUM_PI3
     __asm__ volatile("msr pan, #1" ::: "memory");
+#endif
     return fault;
 }
 

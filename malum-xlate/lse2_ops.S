@@ -14,7 +14,11 @@
 // malum_lse2_start to malum_lse2_end is an entry of XNU's table of code that may fault on user memory. For a fault in
 // there the kernel's abort handler first tries vm_fault and repeats the instruction; if that fails it sets x0 = 14
 // and goes to 0xfffffe0009ed52fc (mov sp, x29; ldp x29, x30, [sp], #16; ret), so a frame must exist at each access.
+#ifdef MALUM_PI3
+.arch armv8-a
+#else
 .arch armv8.2-a
+#endif
 
 #ifdef __APPLE__
 #define malum_user_read _malum_user_read
@@ -44,10 +48,29 @@ malum_user_cas:
     mov     x29, sp
     ldp     x4, x5, [x1]
     ldp     x6, x7, [x2]
+#ifdef MALUM_PI3
+    cbz     w3, 1f
+3:  ldaxp   x9, x10, [x0]
+    cmp     x9, x4
+    ccmp    x10, x5, #0, eq
+    b.ne    4f
+    stlxp   w11, x6, x7, [x0]
+    cbnz    w11, 3b
+4:  mov     x4, x9
+    mov     x5, x10
+    b       2f
+1:  ldaxr   x9, [x0]
+    cmp     x9, x4
+    b.ne    5f
+    stlxr   w11, x6, [x0]
+    cbnz    w11, 1b
+5:  mov     x4, x9
+#else
     cbz     w3, 1f
     caspal  x4, x5, x6, x7, [x0]
     b       2f
 1:  casal   x4, x6, [x0]
+#endif
 2:  stp     x4, x5, [x1]
     mov     w0, #0
     ldp     x29, x30, [sp], #16

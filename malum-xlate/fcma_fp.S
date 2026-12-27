@@ -17,7 +17,11 @@
 //     mode. Interrupts are therefore masked while the user's FPCR is in place.
 //   - No exception can start here: the caller leaves the trap enable bits out of fpcr, and all memory is the
 //     shim's stack.
+#ifdef MALUM_PI3
+.arch armv8-a
+#else
 .arch armv8.2-a+fp16
+#endif
 
 #ifdef __APPLE__
 #define malum_fp_lanes _malum_fp_lanes
@@ -31,9 +35,16 @@ malum_fp_lanes:
     mrs     x9, daif
     msr     daifset, #3
 #endif
+#ifdef MALUM_PI3
+    sub     sp, sp, #96
+    stp     q0, q1, [sp]
+    stp     q2, q3, [sp, #32]
+    stp     q4, q5, [sp, #64]
+#else
     sub     sp, sp, #48
     stp     q0, q1, [sp]
     str     q2, [sp, #32]
+#endif
     mrs     x10, fpcr
     mrs     x11, fpsr
     cmp     x3, x10                         // writing FPCR is slow, and mostly both are 0
@@ -48,16 +59,59 @@ malum_fp_lanes:
     tbnz    w4, #0, 3f
     fmla    v0.4s, v1.4s, v2.4s
     b       7f
+#ifdef MALUM_PI3
+2:  b       .Lpi3_half
+#else
 2:  fmla    v0.8h, v1.8h, v2.8h
     b       7f
+#endif
 3:  fmla    v0.2d, v1.2d, v2.2d
     b       7f
 4:  tbz     w4, #1, 5f
     tbnz    w4, #0, 6f
     fadd    v0.4s, v1.4s, v2.4s
     b       7f
+#ifdef MALUM_PI3
+5:
+.Lpi3_half:
+    sub     sp, sp, #48
+    str     q0, [sp, #0]
+    str     q1, [sp, #16]
+    str     q2, [sp, #32]
+    mov     x14, #0
+.Lpi3_half_loop:
+    add     x15, sp, #0
+    ldrh    w15, [x15, x14]
+    add     x16, sp, #16
+    ldrh    w16, [x16, x14]
+    add     x17, sp, #32
+    ldrh    w17, [x17, x14]
+    mov     v3.h[0], w16
+    mov     v4.h[0], w17
+    fcvt    s3, h3
+    fcvt    s4, h4
+    tbnz    w4, #2, .Lpi3_half_add
+    mov     v5.h[0], w15
+    fcvt    s5, h5
+    fmadd   s3, s3, s4, s5
+    b       .Lpi3_half_st
+.Lpi3_half_add:
+    fadd    s3, s3, s4
+.Lpi3_half_st:
+    fcvt    h3, s3
+    umov    w15, v3.h[0]
+    add     x16, sp, #0
+    strh    w15, [x16, x14]
+    add     x14, x14, #2
+    cmp     x14, #16
+    b.lt    .Lpi3_half_loop
+    ldr     q0, [sp, #0]
+    add     sp, sp, #48
+    b       7f
+#else
 5:  fadd    v0.8h, v1.8h, v2.8h
     b       7f
+#endif
 6:  fadd    v0.2d, v1.2d, v2.2d
 7:  mrs     x12, fpsr
     str     q0, [x0]
@@ -65,9 +119,16 @@ malum_fp_lanes:
     cmp     x3, x10
     b.eq    8f
     msr     fpcr, x10
+#ifdef MALUM_PI3
+8:  ldp     q4, q5, [sp, #64]
+    ldp     q2, q3, [sp, #32]
+    ldp     q0, q1, [sp]
+    add     sp, sp, #96
+#else
 8:  ldr     q2, [sp, #32]
     ldp     q0, q1, [sp]
     add     sp, sp, #48
+#endif
 #ifndef MALUM_FP_AT_EL0
     msr     daif, x9
 #endif

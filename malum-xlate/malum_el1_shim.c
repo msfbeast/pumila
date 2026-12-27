@@ -12,6 +12,11 @@
  */
 #include "el0_translate.h"
 #include "fcma_emulate.h"
+#ifdef MALUM_PI3
+#define MALUM_PI3_CRYPTO_EL0
+#include "pi3/crypto_common.h"
+#include "pi3/lse_common.h"
+#endif
 
 /* thread->translated bit 0 (vma2 26B131): set for Rosetta 2 (x86_64) threads; the EL0 vectors test it too. */
 #define VMA2_THREAD_TRANSLATED_OFF 0x120u
@@ -283,9 +288,21 @@ static int flagm_site_rewrite(uint64_t pc, uint64_t pa, uint64_t kva, uint32_t w
     }
     /* Only if the word is still the one that was analysed: another core or the page's owner may have
      * changed it since. */
+#ifdef __ARM_FEATURE_ATOMICS
     uint32_t old = w;
     __asm__ volatile("cas %w0, %w2, [%1]" : "+r"(old) : "r"(kva), "r"(FS_INSN_NOP) : "memory");
     if (old != w) return 0;
+#else
+    uint32_t old, tmp;
+    do {
+        __asm__ volatile("ldaxr %w0, [%1]" : "=&r"(old) : "r"(kva) : "memory");
+        if (old != w) {
+            __asm__ volatile("clrex" ::: "memory");
+            return 0;
+        }
+        __asm__ volatile("stlxr %w0, %w1, [%2]" : "=&r"(tmp) : "r"(FS_INSN_NOP), "r"(kva) : "memory");
+    } while (tmp != 0);
+#endif
     __asm__ volatile("dc cvau, %0\ndsb ish\nic ialluis\ndsb ish\nisb" ::"r"(kva) : "memory");
     return 1;
 }
@@ -377,6 +394,20 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
             if (par_w & 1ULL) {
                 if (repl == 0xd5033fdfu) __asm__ volatile("isb" ::: "memory");
                 note->disp = CENSUS_EMUL_TIER1;
+#ifdef MALUM_PI3
+                if ((repl & 0x3ffffc00u) == 0x08dffc00u) {
+                    uint32_t nbytes = 1u << ((repl >> 30) & 3u);
+                    uint32_t rn = (repl >> 5) & 31u;
+                    uint32_t rt = repl & 31u;
+                    uint64_t val = 0;
+                    int lrc = el0_load(ss, get_reg_sp(ss, rn), nbytes, &val);
+                    if (lrc != 0) return lrc;
+                    __asm__ volatile("dmb ish" ::: "memory");
+                    set_reg(ss, rt, val);
+                    ss->pc = pc + 4ULL;
+                    return SHIM_HANDLED;
+                }
+#endif
                 return tier1_emulate(ss, repl);
             }
             *(volatile uint32_t *)kva = repl;
@@ -395,6 +426,20 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         if (cnt < 0) {
             if (repl == 0xd5033fdfu) __asm__ volatile("isb" ::: "memory");
             note->disp = CENSUS_EMUL_TIER1;
+#ifdef MALUM_PI3
+            if ((repl & 0x3ffffc00u) == 0x08dffc00u) {
+                uint32_t nbytes = 1u << ((repl >> 30) & 3u);
+                uint32_t rn = (repl >> 5) & 31u;
+                uint32_t rt = repl & 31u;
+                uint64_t val = 0;
+                int lrc = el0_load(ss, get_reg_sp(ss, rn), nbytes, &val);
+                if (lrc != 0) return lrc;
+                __asm__ volatile("dmb ish" ::: "memory");
+                set_reg(ss, rt, val);
+                ss->pc = pc + 4ULL;
+                return SHIM_HANDLED;
+            }
+#endif
             return tier1_emulate(ss, repl);
         }
         flush_code_page(kva_page, pc & ~0x3fffULL);
@@ -501,6 +546,65 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
         if (fcma_run_emulate(ss, (const volatile uint32_t *)kva, words) == SHIM_HANDLED) return SHIM_HANDLED;
     }
 
+#ifdef MALUM_PI3
+    if (pi3_crypto_emulate(ss, w) == SHIM_HANDLED) return SHIM_HANDLED; /* AES, SHA-1, SHA-256, PMULL */
+
+    /* 5. FEAT_LSE (ARMv8.1-A atomics) for Cortex-A53 EL0: CASP, CAS, SWP, LDADD..LDUMIN.
+     *    Note: uses el0_resolve(..., write=1) so COW/faults/permissions run before touching RAM. */
+    if ((w & 0xbfa07c00u) == 0x08207c00u) {
+        uint32_t rs = (w >> 16) & 31u;
+        uint32_t rn = (w >> 5) & 31u;
+        uint32_t rt = w & 31u;
+        if ((rs & 1u) == 0u && (rt & 1u) == 0u) {
+            uint32_t reg_bytes = ((w >> 30) & 1u) ? 8u : 4u;
+            uint64_t addr = get_reg_sp(ss, rn);
+            uint64_t kvap[2];
+            uint32_t len0 = 0;
+            int rc = el0_resolve(ss, addr, reg_bytes * 2u, 1, kvap, &len0);
+            if (rc != 0) return rc;
+            uint64_t old0 = 0, old1 = 0;
+            pi3_lse_casp_split((volatile void *)kvap[0], (volatile void *)kvap[1], len0, reg_bytes,
+                               get_reg(ss, rs), get_reg(ss, rs + 1u),
+                               get_reg(ss, rt), get_reg(ss, rt + 1u), &old0, &old1);
+            set_reg(ss, rs, old0);
+            set_reg(ss, rs + 1u, old1);
+            ss->pc = pc + 4ULL;
+            return SHIM_HANDLED;
+        }
+    }
+    if ((w & 0x3fa07c00u) == 0x08a07c00u) {
+        uint32_t bytes = 1u << ((w >> 30) & 3u);
+        uint32_t rs = (w >> 16) & 31u;
+        uint32_t rn = (w >> 5) & 31u;
+        uint32_t rt = w & 31u;
+        uint64_t kvap[2];
+        uint32_t len0 = 0;
+        int rc = el0_resolve(ss, get_reg_sp(ss, rn), bytes, 1, kvap, &len0);
+        if (rc != 0) return rc;
+        uint64_t old_v = pi3_lse_cas_split((volatile void *)kvap[0], (volatile void *)kvap[1], len0, bytes,
+                                           get_reg(ss, rs), get_reg(ss, rt));
+        set_reg(ss, rs, old_v);
+        ss->pc = pc + 4ULL;
+        return SHIM_HANDLED;
+    }
+    if ((w & 0x3f20fc00u) == 0x38208000u || (w & 0x3f208c00u) == 0x38200000u) {
+        uint32_t bytes = 1u << ((w >> 30) & 3u);
+        uint32_t opc = ((w & 0x3f20fc00u) == 0x38208000u) ? 8u : ((w >> 12) & 7u);
+        uint32_t rs = (w >> 16) & 31u;
+        uint32_t rn = (w >> 5) & 31u;
+        uint32_t rt = w & 31u;
+        uint64_t kvap[2];
+        uint32_t len0 = 0;
+        int rc = el0_resolve(ss, get_reg_sp(ss, rn), bytes, 1, kvap, &len0);
+        if (rc != 0) return rc;
+        uint64_t old_v = pi3_lse_rmw_split((volatile void *)kvap[0], (volatile void *)kvap[1], len0, bytes,
+                                           opc, get_reg(ss, rs));
+        set_reg(ss, rt, old_v);
+        ss->pc = pc + 4ULL;
+        return SHIM_HANDLED;
+    }
+#endif
+
     /* SMP race guard: another core may have just finished Tier-1 page rewriting
      * between this core's instruction fetch (which trapped on PAC/BTI/ECV) and
      * our load of *kva here. If *kva is now a rewritten ARMv8.2 instruction,
@@ -508,7 +612,11 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
     if (w == 0xd503201fu || w == 0xd65f03c0u || w == 0xd5033fdfu ||
         (w & 0xfffffc1fu) == 0xd63f0000u || (w & 0xfffffc1fu) == 0xd61f0000u ||
         (w & 0xffffffe0u) == 0xaa1f03e0u || (w & 0xffffffe0u) == 0xd53be040u ||
-        (w & 0xffffffe0u) == 0xd53be020u) {
+        (w & 0xffffffe0u) == 0xd53be020u
+#ifdef MALUM_PI3
+        || (w & 0x3ffffc00u) == 0x08dffc00u
+#endif
+    ) {
         __asm__ volatile("ic ialluis\ndsb ish\nisb" ::: "memory");
         note->disp = CENSUS_RETRY;
         return 0;

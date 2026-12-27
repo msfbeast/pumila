@@ -97,6 +97,33 @@ class TestTranslateInsn(unittest.TestCase):
 
 
 class TestTranslateBufferAndCli(unittest.TestCase):
+    def test_armv8_rcpc_pan_uao_ssbs_rewrites(self) -> None:
+        # FEAT_LRCPC LDAPR{,B,H} -> LDAR{,B,H} only when arch="armv8"
+        pairs = (
+            (0x38BFC020, 0x08DFFC20),  # ldaprb w0, [x1] -> ldarb w0, [x1]
+            (0x78BFC062, 0x48DFFC62),  # ldaprh w2, [x3] -> ldarh w2, [x3]
+            (0xB8BFC0A4, 0x88DFFCA4),  # ldapr w4, [x5]  -> ldar w4, [x5]
+            (0xF8BFC0E6, 0xC8DFFCE6),  # ldapr x6, [x7]  -> ldar x6, [x7]
+            (0xF8BFC3E8, 0xC8DFFFE8),  # ldapr x8, [sp]  -> ldar x8, [sp]
+        )
+        for src, dst in pairs:
+            self.assertEqual(malum_xlate.translate_insn(src, arch="armv8.2"), (src, None))
+            self.assertEqual(malum_xlate.translate_insn(src, arch="armv8"), (dst, "rcpc"))
+
+        # MSR PAN/UAO/SSBS #imm and MSR PAN/UAO Xt -> NOP; MRS Xt, PAN -> 0x400000; MRS Xt, UAO -> 0
+        for msr in (0xD500409F, 0xD500419F, 0xD500407F, 0xD500417F, 0xD503403F, 0xD503413F, 0xD5184268, 0xD5184288):
+            self.assertEqual(malum_xlate.translate_insn(msr, arch="armv8.2"), (msr, None))
+            self.assertEqual(malum_xlate.translate_insn(msr, arch="armv8"), (0xD503201F, "sb"))
+
+        self.assertEqual(malum_xlate.translate_insn(0xD5384268, arch="armv8.2"), (0xD5384268, None))
+        self.assertEqual(malum_xlate.translate_insn(0xD5384268, arch="armv8"), (0x52A00808, "sb"))
+        self.assertEqual(malum_xlate.translate_insn(0xD5384288, arch="armv8.2"), (0xD5384288, None))
+        self.assertEqual(malum_xlate.translate_insn(0xD5384288, arch="armv8"), (0xAA1F03E8, "sb"))
+
+        # Keep base ARMv8.0 DAIFSet/DAIFClr and XAFLAG untouched
+        for keep in (0xD50342DF, 0xD50342FF, 0xD500403F):
+            self.assertEqual(malum_xlate.translate_insn(keep, arch="armv8"), (keep, None))
+
     def test_translate_buffer_respects_bounds_and_untouched_margins(self) -> None:
         # 4-byte prefix + 4 translated instructions + 4-byte suffix
         words = [

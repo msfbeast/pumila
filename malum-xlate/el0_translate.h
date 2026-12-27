@@ -513,6 +513,19 @@ static inline int tier1_rewrite_word(uint32_t w, uint32_t *out) {
         *out = 0xaa1f03e0u | rt; /* MOV Xt, XZR */
         return 1;
     }
+#ifdef MALUM_PI3
+    /* FEAT_LRCPC (ARMv8.3-A): LDAPR{B,H,,X} Rt, [Xn|SP] -> LDAR{B,H,,X} Rt, [Xn|SP] */
+    if ((w & 0x3ffffc00u) == 0x38bfc000u) {
+        *out = (w & 0xc00003ffu) | 0x08dffc00u;
+        return 1;
+    }
+    /* FEAT_SSBS #imm (0xd503403f | imm4<<8), PAN #imm (0xd500409f), UAO #imm (0xd500407f) -> NOP */
+    if ((w & 0xfffff0ffu) == 0xd503403fu || (w & 0xfffff0ffu) == 0xd500409fu ||
+        (w & 0xfffff0ffu) == 0xd500407fu) {
+        *out = 0xd503201fu;
+        return 1;
+    }
+#endif
     return 0;
 }
 
