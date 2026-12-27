@@ -20,6 +20,7 @@
 #include "hdmi_audio_bcm2712.hpp"
 #include "wifi_bcm43455.hpp"
 #include "wifi_native.hpp"
+#include "usb_dwc2.hpp"
 #include "xhci_rp1.hpp"
 #include "malum_v3d_service.hpp"
 #include "netdisk.hpp"
@@ -167,6 +168,7 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
             malum::klog("[MALUM-PI3] display %s\n", ok ? "registered" : "not registered");
             const bool metal = malum::v3d_svc::register_cpu_service();
             malum::klog("[MALUM-PI3] CPU Metal device %s\n", metal ? "registered" : "not registered");
+            if (!malum::dwc2::register_usb()) malum::klog("[MALUM-PI3] USB not started\n");
         }
         if (kpi_PE_parse_boot_argn("malum_pi5", &is_pi5, sizeof(is_pi5)) && is_pi5 == 1) {
             s_pi5_active = true;

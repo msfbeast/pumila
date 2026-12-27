@@ -22,6 +22,9 @@ uint32_t bcm_clock_rate(uint32_t id);
 /* Route the PL011 to GPIO 14/15 (header pins 8 and 10) at 115200 8N1. Call before the EL2 MMU is on. */
 void bcm_uart_init(void);
 
+/* Ask the firmware to power the USB controller, for the driver in malum-kext/usb_dwc2.cpp. Same condition. */
+void bcm_usb_power_on(void);
+
 /* End of the RAM the firmware leaves to the ARM cores, or 0 if it does not answer. Same condition. */
 uint64_t bcm_arm_mem_end(void);
 

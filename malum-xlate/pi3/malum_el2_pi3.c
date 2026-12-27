@@ -322,6 +322,7 @@ void el2_handle_sync(TrapFrame *tf) {
 void el2_main(void) {
     bcm_uart_init();
     bcm_screen_init();
+    bcm_usb_power_on();
 #ifdef MALUM_PI3_SD
     bcm_led_blink(3u, 150u); /* our code is running */
 #endif

@@ -1949,6 +1949,57 @@ bool register_usb() noexcept {
     return true;
 }
 
+void *attach_hid(uint16_t vid, uint16_t pid, uint8_t proto, uint16_t mps, const uint8_t *desc,
+                 uint16_t desc_len) noexcept {
+    if (!g_usb) {
+        g_usb = static_cast<UsbDriverState *>(kpi_IOMallocData(sizeof(UsbDriverState)));
+        if (!g_usb) return nullptr;
+        mem_zero(g_usb, sizeof(UsbDriverState));
+    }
+    HidDeviceCtx *h = nullptr;
+    for (auto &x : g_usb->hid)
+        if (!x.active && !h) h = &x;
+    if (!h || mps == 0u || desc_len == 0u || desc_len >= sizeof(h->report_desc)) return nullptr;
+    *h = {};
+    h->vid = vid;
+    h->pid = pid;
+    h->proto = proto;
+    h->ep_mps = mps;
+    mem_copy(h->report_desc, desc, desc_len);
+    h->report_desc_len = desc_len;
+    if (proto == 1u) (void)hid::fix_keyboard_logical_max(h->report_desc, h->report_desc_len, sizeof(h->report_desc));
+    auto *buf = kpi_IOBufferMemoryDescriptor_withOptions(kIODirectionInOut, mps, 16u);
+    if (!buf) return nullptr;
+    h->report_md = reinterpret_cast<IOMemoryDescriptor *>(buf);
+    if (!publish_iohid_device(*h)) {
+        kpi_OSObject_release(reinterpret_cast<const OSObject *>(buf));
+        h->report_md = nullptr;
+        return nullptr;
+    }
+    h->active = true;
+    return h;
+}
+
+void hid_report(void *hid, const volatile uint8_t *bytes, uint32_t count) noexcept {
+    auto *h = static_cast<HidDeviceCtx *>(hid);
+    auto *to = static_cast<uint8_t *>(
+        kpi_IOBufferMemoryDescriptor_getBytesNoCopy(reinterpret_cast<IOBufferMemoryDescriptor *>(h->report_md)));
+    if (!to) return;
+    for (uint32_t i = 0u; i < h->ep_mps; ++i)
+        to[i] = i < count ? bytes[i] : 0u;
+    if (h->reports++ == 0u) klog("[MALUM-USB] first HID report, %u bytes\n", count);
+    (void)kpi_IOHIDDevice_handleReport(h->iohid_obj, h->report_md, 0u, 0u);
+}
+
+void detach_hid(void *hid) noexcept {
+    auto *h = static_cast<HidDeviceCtx *>(hid);
+    h->active = false;
+    kpi_IOService_terminate(static_cast<IOService *>(h->iohid_obj), 0u);
+    kpi_OSObject_release(reinterpret_cast<const OSObject *>(h->report_md));
+    h->iohid_obj = nullptr;
+    h->report_md = nullptr;
+}
+
 /* Halt/restart path: stop both RP1 controllers so neither keeps DMA-ing into RAM while the
  * firmware resets the board. Clearing RS stops the schedule after the current microframe and
  * the controller confirms with USBSTS.HCH; INTE goes off with it. Marking the controller

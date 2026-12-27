@@ -61,6 +61,11 @@ uint32_t bcm_clock_rate(uint32_t id) {
     return vc_property(0x00030002u, id, 0u, r) ? r[1] : 0u;
 }
 
+void bcm_usb_power_on(void) {
+    uint32_t r[2];
+    (void)vc_property(0x00028001u, 3u, 3u, r); /* device 3, on, and wait until it is stable */
+}
+
 static uint32_t board_revision(void) {
     uint32_t r[2] = {0u, 0u};
     return vc_property(0x00010002u, 0u, 0u, r) ? r[0] : 0u;

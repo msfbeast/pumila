@@ -98,6 +98,7 @@ SOURCES = [
     "netdisk.cpp",
     "usb_storage_rp1.cpp",
     "xhci_rp1.cpp",
+    "usb_dwc2.cpp",
     "sdio_bcm2712.cpp",
     "wifi_bcm43455.cpp",
     "bluetooth_cyw43455.cpp",
@@ -151,6 +152,7 @@ SPEED_OPT_SOURCES: frozenset[str] = frozenset({
 })
 
 COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
+    "usb_dwc2.cpp",
     "vc_mailbox.cpp",
     "hdmi_ddc.cpp",
     "fan_pi5.cpp",

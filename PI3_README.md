@@ -154,14 +154,19 @@ Based on [Cam396/ProjectMalum](https://github.com/Cam396/ProjectMalum). See `LIC
 
 An experiment that has only run in QEMU, with a trimmed copy of the macOS Recovery system on an emulated SD card. On four
 cores WindowServer sets up the 800x480 screen, macOS starts its graphical session, and Recovery's startup screen (Boot
-Picker: Options, Shut Down, Restart) is complete about nine minutes into the boot. There is no login window or desktop,
-mouse and keyboard have not been tried, and none of this has run on a real board.
+Picker: Options, Shut Down, Restart) is complete about nine minutes into the boot. A click on Options and
+Continue starts the Language Chooser, whose window stays black for a reason not found yet. There is no login window or
+desktop, and none of this has run on a real board.
 
 - `make gui` adds the display driver from `malum-kext/` to the kernel; `malum_pi3=1` starts it. It copies each frame
   WindowServer submits to the firmware's framebuffer, converting from 16-bit floats, and never touches Pi 5 hardware.
 - `malum-metal/cpu/build_cpu_plugin.py` builds a Metal plug-in without its GPU half. WindowServer needs a Metal device,
   and this one draws on the CPU. Other programs get none.
 - `patch_devicetree(display=True)` adds a `display-subsystem` node. Without it WindowServer runs with no screen.
+- `malum-kext/usb_dwc2.cpp` is a small polled driver for the Pi 3's USB controller (DWC2), for mice, keyboards and hubs.
+  `malum_pi3=1` starts it too. QEMU's mouse moves the pointer; on a board nothing has been tried. The board's own hub is
+  high speed, so slower mice behind it need split transactions, which QEMU never uses: `tests/test_dwc2_host.py` checks
+  those against a simulated controller only.
 - `lse_inline.py` replaces the kernel's busiest atomic instructions with exclusive loads and stores, which saves most of
   its traps. `tests/test_pi3_lse_inline.py` compares each replacement with the real instruction on an Apple CPU.
 - `malum_display_trace=N` logs the first N requests to the display driver.
