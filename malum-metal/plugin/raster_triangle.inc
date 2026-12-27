@@ -1,5 +1,75 @@
 /* CPU rasteriser: one triangle.
  * Part of MalumV3DMetal.m, which is compiled as a whole. */
+/* The next two draw most of what WindowServer shows without a GPU, from RGBA16Float to RGBA16Float. */
+static int rv_half_target(const RvRaster *R) {
+    return R->dstPf == 115u && !R->dstAlpha && R->wmask == 15u && !R->plusD && !R->needDst && !R->blendFn &&
+           (!R->blendOn || rv_source_over(R));
+}
+
+/* Is each pixel of a row one texel, to the 1/512 below which rv_sample doesn't filter? u, v: the first pixel;
+ * x, y: its texel, which may lie outside the texture. */
+static int rv_texel_row(const RvTex *t, int n, float u, float v, float dux, float dvx, long *x, long *y) {
+    const float w = t->normalized ? (float)t->w : 1.0f, h = t->normalized ? (float)t->h : 1.0f;
+    const float last = (float)(n - 1), near = 1.0f / 512.0f;
+    const float s = u * w - 0.5f, r = v * h - 0.5f, tx = rv_floorf(s + 0.5f), ty = rv_floorf(r + 0.5f);
+    const float off[] = {s - tx, (u + dux * last) * w - 0.5f - (tx + last), r - ty,
+                         (v + dvx * last) * h - 0.5f - ty};
+    for (int i = 0; i < 4; ++i)
+        if (!(off[i] > -near && off[i] < near)) return 0;
+    if (!(tx > -1e6f && tx < 1e6f && ty > -1e6f && ty < 1e6f)) return 0;
+    *x = (long)tx;
+    *y = (long)ty;
+    return 1;
+}
+
+/* Row y of an RGBA16Float texture, the nearest one if y lies outside; NULL if its memory is too short. */
+static const uint8_t *rv_half_row(const RvTex *t, long y) {
+    const size_t at = (size_t)(y < 0 ? 0 : y < t->h ? y : t->h - 1) * t->pitch;
+    return t->w > 0 && t->h > 0 && at + (size_t)t->w * 8u <= t->len ? t->base + at : NULL;
+}
+
+/* A plain image, copied or source-over. */
+static int rv_half_image_row(const RvRaster *R, uint8_t *dst, int n, float u, float v, float dux, float dvx) {
+    const RvTex *t = &R->t0;
+    const int image = R->fs == RV_FS_TEX || (R->fs == RV_FS_QC && R->qcOp == RV_OP_IMG &&
+                                             R->qcIn0 == RV_IN_SRC && R->texFn == RV_TF_NONE);
+    long x, y;
+    if (!image || !R->hasT0 || t->pf != 115u || t->alphaOnly || !rv_half_target(R) ||
+        !rv_texel_row(t, n, u, v, dux, dvx, &x, &y) || x < 0 || x + n > t->w)
+        return 0;
+    const uint8_t *row = rv_half_row(t, y);
+    if (!row) return 0;
+    malum_blend_half_row(row + (size_t)x * 8u, dst, (size_t)n, R->blendOn);
+    return 1;
+}
+
+/* The shadow around a window: colour * t0.a * (1 - t1.a), t0 stretched and t1 one texel per pixel. */
+static int rv_half_shadow_row(const RvRaster *R, uint8_t *dst, int n, const RvVert *at, const float color[4],
+                              float du0, float dv0, float du1, float dv1) {
+    const RvTex *t = &R->t0, *win = &R->t1;
+    long x, y;
+    if (R->fs != RV_FS_QC || R->qcOp != RV_OP_PNC || R->texFn != RV_TF_NONE || R->qcIn0 != RV_IN_SRC ||
+        R->qcIn1 != RV_IN_SRC || !R->hasT0 || !R->hasT1 || t->pf != 115u || win->pf != 115u || !t->linear ||
+        !rv_half_target(R) || !rv_texel_row(win, n, at->u1, at->v1, du1, dv1, &x, &y))
+        return 0;
+    const float w = t->normalized ? (float)t->w : 1.0f, h = t->normalized ? (float)t->h : 1.0f;
+    const float tilt = dv0 * h * (float)n, down = at->v0 * h - 0.5f, top = rv_floorf(down);
+    if (!(tilt > -1.0f / 512.0f && tilt < 1.0f / 512.0f && top > -1e6f && top < 1e6f)) return 0;
+    const uint8_t *hole = rv_half_row(win, y);
+    const MalumAlphaRow shade = {{rv_half_row(t, (long)top), rv_half_row(t, (long)top + 1)},
+                                 down - top, at->u0 * w - 0.5f, du0 * w, (float)(t->w - 1)};
+    if (!hole || !shade.row[0] || !shade.row[1]) return 0;
+    uint8_t part[64 * 8];
+    for (int i = 0; i < n; i += 64) {
+        const size_t m = (size_t)(n - i < 64 ? n - i : 64);
+        MalumAlphaRow from = shade;
+        from.s += (float)i * from.step;
+        malum_shadow_half_row(&from, hole, x + i, win->w, color, R->blendOn ? part : dst + (size_t)i * 8u, m);
+        if (R->blendOn) malum_blend_half_row(part, dst + (size_t)i * 8u, m, 1);
+    }
+    return 1;
+}
+
 /* Rasterise one triangle (window coordinates) into R->dst. */
 static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const RvVert *c) {
     float area = (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
@@ -309,6 +379,12 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
                 }
                 continue;
             }
+        }
+        if (whiteColor && rv_half_image_row(R, row + (size_t)px0 * dbpp, n, u0, v0, du0x, dv0x)) continue;
+        if (constColor) {
+            const RvVert first = {.u0 = u0, .v0 = v0, .u1 = u1, .v1 = v1};
+            const float color[4] = {rv_satf(a->r), rv_satf(a->g), rv_satf(a->b), rv_satf(a->a)};
+            if (rv_half_shadow_row(R, row + (size_t)px0 * dbpp, n, &first, color, du0x, dv0x, du1x, dv1x)) continue;
         }
         const float uStart = u0, vStart = v0, sStart = u1, tStart = v1;
         for (int i = 0; i < n; ++i) {

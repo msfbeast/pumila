@@ -166,6 +166,10 @@ real board.
   into one texture, the shape's outline (`brim_*` shaders), a blurred shadow, then window and border together.
   `malum-metal/cpu/` has these for the CPU; a step it lacks is skipped, and the skipped last one used to leave
   the window black with old pointers in it. `tests/test_cpu_window.py` and `tests/test_cpu_blur.py` check them.
+  Images drawn one texel per pixel (wallpaper, windows, pointer) and a window's shadow take short NEON paths
+  (`cpu/blend.h`): about 11 and 20 instructions a pixel where the general one takes 700 to 1,400, and without its
+  rounding to 8 bits. For one Language Chooser frame that leaves less than a quarter of the drawing, not counting its
+  blur, as counted on a Mac.
 - `patch_devicetree(display=True)` adds a `display-subsystem` node. Without it WindowServer runs with no screen.
 - `malum-kext/usb_dwc2.cpp` is a small polled driver for the Pi 3's USB controller (DWC2), for mice, keyboards and hubs.
   `malum_pi3=1` starts it too. QEMU's mouse moves the pointer; on a board nothing has been tried. The board's own hub is

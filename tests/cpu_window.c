@@ -1,6 +1,6 @@
 // The window steps of the Metal plug-in without a GPU: cpu/brim.h and cpu/supercircle.h against a plain reading of
-// QuartzCore's AIR, cpu/clear.h, the marks of stale textures, and a desktop drawn by the plug-in's own rasteriser on two
-// surfaces in turn, with a window and a moving pointer.
+// QuartzCore's AIR, cpu/clear.h, the marks of stale textures, a desktop drawn by the plug-in's own rasteriser on two
+// surfaces in turn, with a window and a moving pointer, and half-float images and shadows against the exact sum.
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,6 +11,7 @@ typedef unsigned long NSUInteger;
 #include "integral.h"
 #include "stale_marks.h"
 #include "vblur_window.h"
+#include "cpu/blend.h"
 #include "cpu/brim.h"
 #include "cpu/clear.h"
 #include "cpu/supercircle.h"
@@ -306,12 +307,128 @@ static void desktop(void) {
     for (int k = 0; k < 4; ++k) CHECK(abs((int)(dst >> (24 - 8 * k) & 255) - o[k]) <= 1);
 }
 
+// ---- half-float images
+enum { PLAIN, HALF_PIXEL, TWICE, TINT, NO_ALPHA, ADD, ALPHA_ONLY, BYTES, KINDS };
+static double in01(_Float16 v) { return v < 0 ? 0 : v <= 1 ? (double)v : 1; } // not a number: 1
+static long images(void) {
+    enum { SW = 37, SH = 25, MEM = SH + 5, DW = 50, DH = 40 };
+    static _Float16 s[MEM][SW][4], d[DH][DW][4], was[DH][DW][4];
+    static uint32_t bytes[MEM * SW]; // rows past the picture must not show
+    static const _Float16 odd[] = {-1, (_Float16)-0.0, 2, 1e-7f, (_Float16)INFINITY, (_Float16)-INFINITY, (_Float16)NAN};
+    long n = 0;
+    for (int round = 0; round < 1600; ++round) {
+        const int kind = round % KINDS, over = kind == ADD || rand() % 4, texels = rand() & 1, flip = rand() & 1, wild = rand() % 3 == 0;
+        for (int y = 0; y < MEM; ++y) for (int x = 0; x < SW; ++x) {
+            const float a = rand() % 3 ? (float)(rand() & 1) : rnd(0, 1); uint32_t word = 0;
+            for (int c = 0; c < 4; ++c) {
+                const float v = c == 3 ? a : a * rnd(0, 1); const uint32_t b = (uint32_t)(v * 255 + .5f);
+                s[y][x][c] = wild && rand() % 9 == 0 ? odd[rand() % 7] : (_Float16)v; word |= b << (c == 3 ? 24 : 16 - 8 * c);
+                if (kind == BYTES) s[y][x][c] = (_Float16)((float)b / 255);
+            }
+            bytes[y * SW + x] = word;
+        }
+        for (int y = 0; y < DH; ++y) for (int x = 0; x < DW; ++x) for (int c = 0; c < 4; ++c) d[y][x][c] = wild && rand() % 9 == 0 ? odd[rand() % 7] : (_Float16)rnd(0, 1);
+        memcpy(was, d, sizeof d);
+        // the rectangle at x0, y0 shows the texels from tx, ty; some of them may lie outside the texture
+        const int w = 1 + rand() % 30, h = 1 + rand() % 25, x0 = rand() % (DW - w), y0 = rand() % (DH - h), tx = rand() % 16 - 3, ty = rand() % 12 - 3;
+        const double step = kind == TWICE ? .5 : 1, shift = kind == HALF_PIXEL ? .5 : 0, tint = kind == TINT ? .5 : 1;
+        const Rect clip = {rand() % 20, rand() % 15, DW - rand() % 20, DH - rand() % 15}, at = {x0, y0, x0 + w, y0 + h};
+        RvRaster r = onto((Image){(void *)d, DW, DH}, 115, 8, clip);
+        r.fs = kind == TINT || rand() & 1 ? RV_FS_TEX : RV_FS_QC; r.qcOp = RV_OP_IMG; r.qcIn0 = RV_IN_SRC; r.blendOn = over; r.hasT0 = 1;
+        r.t0 = (RvTex){.base = (uint8_t *)s, .pitch = SW * 8, .len = sizeof s, .w = SW, .h = SH, .pf = 115, .normalized = !texels, .linear = 1, .alphaOnly = kind == ALPHA_ONLY};
+        if (kind == BYTES) r.t0.base = (uint8_t *)bytes, r.t0.pitch = SW * 4, r.t0.len = sizeof bytes, r.t0.pf = 80;
+        if (kind == NO_ALPHA) r.wmask = 14;
+        if (kind == ADD) r.dRGB = r.dA = 1;
+        const float iw = texels ? 1 : 1.f / SW, ih = texels ? 1 : 1.f / SH;
+        float t[4] = {(float)(tx + shift) * iw, (float)ty * ih, (float)(tx + shift + w * step) * iw, (float)(ty + h * step) * ih};
+        if (flip) { const float k = t[1]; t[1] = t[3]; t[3] = k; }
+        quad(&r, at, t, t, (float)tint, (float)tint);
+        for (int y = 0; y < DH; ++y) for (int x = 0; x < DW; ++x) {
+            if (x < at.x0 || x >= at.x1 || y < at.y0 || y >= at.y1 || x < clip.x0 || x >= clip.x1 || y < clip.y0 || y >= clip.y1) { CHECK(!memcmp(d[y][x], was[y][x], 8)); continue; }
+            const double u = tx + shift + (x - x0 + .5) * step - .5, v = ty + ((flip ? y0 + h - 1 - y : y - y0) + .5) * step - .5;
+            const int ix = (int)floor(u), iy = (int)floor(v); double c4[4] = {0};
+            for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i) {
+                const _Float16 *q = s[(int)fmin(fmax(iy + j, 0), SH - 1)][(int)fmin(fmax(ix + i, 0), SW - 1)];
+                for (int c = 0; c < 4; ++c) c4[c] += (i ? u - ix : 1 - u + ix) * (j ? v - iy : 1 - v + iy) * tint * in01(q[kind == ALPHA_ONLY ? 3 : c]);
+            }
+            const int inside = u >= 0 && v >= 0 && u < SW && v < SH, row = tx + fmax(0, clip.x0 - x0) >= 0 && tx + fmin(w, clip.x1 - x0) <= SW;
+            const int exact = kind == PLAIN && inside && row; // the old way was off by up to .011
+            for (int c = 0; c < 4; ++c) {
+                const double sum = !over ? c4[c] : c4[c] + in01(was[y][x][c]) * (kind == ADD ? 1 : 1 - c4[3]);
+                const double want = kind == NO_ALPHA && c == 3 ? in01(was[y][x][3]) : sat(sum);
+                CHECK(fabs(in01(d[y][x][c]) - want) < (exact ? 2.5e-4 : .016));
+                CHECK((d[y][x][c] >= 0 && d[y][x][c] <= 1) || !memcmp(&d[y][x][c], &was[y][x][c], 2));
+            }
+            n += exact;
+        }
+    }
+    CHECK(n > 10000);
+    return n;
+}
+
+// The shadow around a window: a small picture stretched, times what the window leaves open.
+static double soft(int w, int h, _Float16 p[h][w][4], double u, double v) { // filtered alpha, edges repeated
+    const int x = (int)floor(u), y = (int)floor(v); double a = 0;
+    for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i)
+        a += (i ? u - x : 1 - u + x) * (j ? v - y : 1 - v + y) * in01(p[(int)fmin(fmax(y + j, 0), h - 1)][(int)fmin(fmax(x + i, 0), w - 1)][3]);
+    return a;
+}
+static long shadows(void) {
+    enum { SW = 23, SH = 17, HW = 90, HH = 60, DW = 130, DH = 80 };
+    static _Float16 s[SH][SW][4], hole[HH][HW][4], d[DH][DW][4], was[DH][DW][4]; static uint32_t bytes[HH * HW];
+    static const _Float16 odd[] = {-1, 2, 1e-7f, (_Float16)INFINITY, (_Float16)NAN};
+    long n = 0;
+    for (int round = 0; round < 420; ++round) {
+        enum { USUAL, HOLE_BETWEEN, KEEP_ALPHA, SUM, HOLE_BYTES, NEAREST, CASES };
+        const int kind = round % CASES, over = kind == SUM || rand() & 1, wild = rand() % 4 == 0, texels = rand() & 1;
+        for (int y = 0; y < SH; ++y) for (int x = 0; x < SW; ++x) for (int c = 0; c < 4; ++c) s[y][x][c] = wild && rand() % 9 == 0 ? odd[rand() % 5] : (_Float16)rnd(0, 1);
+        for (int y = 0; y < HH; ++y) for (int x = 0; x < HW; ++x) {
+            const uint32_t b = rand() % 3 ? (rand() & 1) * 255u : (uint32_t)rand() % 256; bytes[y * HW + x] = b << 24;
+            for (int c = 0; c < 4; ++c) hole[y][x][c] = wild && kind != HOLE_BYTES && rand() % 9 == 0 ? odd[rand() % 5] : (_Float16)((float)b / 255);
+        }
+        for (int y = 0; y < DH; ++y) for (int x = 0; x < DW; ++x) for (int c = 0; c < 4; ++c) d[y][x][c] = (_Float16)rnd(0, 1);
+        memcpy(was, d, sizeof d);
+        const int w = 70 + rand() % 60, h = 30 + rand() % 50, hx = rand() % 30 - 20, hy = rand() % 30 - 20;
+        const Rect clip = {rand() % 20, rand() % 15, DW - rand() % 20, DH - rand() % 15}, at = {0, 0, w, h};
+        const double sx = (double)rnd(-1, 4), sy = (double)rnd(-1, 4), kx = (double)rnd(.1f, .3f), ky = (double)rnd(.1f, .3f), shift = kind == HOLE_BETWEEN ? .5 : 0;
+        RvRaster r = onto((Image){(void *)d, DW, DH}, 115, 8, clip);
+        r.fs = RV_FS_QC; r.qcOp = RV_OP_PNC; r.qcIn0 = r.qcIn1 = RV_IN_SRC; r.blendOn = over; r.hasT0 = r.hasT1 = 1;
+        r.t0 = (RvTex){.base = (uint8_t *)s, .pitch = SW * 8, .len = sizeof s, .w = SW, .h = SH, .pf = 115, .normalized = !texels, .linear = kind != NEAREST};
+        r.t1 = (RvTex){.base = (uint8_t *)hole, .pitch = HW * 8, .len = sizeof hole, .w = HW, .h = HH, .pf = 115, .normalized = !texels, .linear = kind == HOLE_BETWEEN || rand() & 1};
+        if (kind == HOLE_BYTES) r.t1.base = (uint8_t *)bytes, r.t1.pitch = HW * 4, r.t1.len = sizeof bytes, r.t1.pf = 80;
+        if (kind == KEEP_ALPHA) r.wmask = 14;
+        if (kind == SUM) r.dRGB = r.dA = 1;
+        const double iw = texels ? 1 : 1. / SW, ih = texels ? 1 : 1. / SH, jw = texels ? 1 : 1. / HW, jh = texels ? 1 : 1. / HH;
+        const float t0[4] = {(float)(sx * iw), (float)(sy * ih), (float)((sx + w * kx) * iw), (float)((sy + h * ky) * ih)};
+        const float t1[4] = {(float)((hx + shift) * jw), (float)(hy * jh), (float)((hx + shift + w) * jw), (float)((hy + h) * jh)};
+        const float alpha = rnd(.1f, 1), color = alpha * rnd(0, 1);
+        quad(&r, at, t0, t1, color, alpha);
+        for (int y = 0; y < DH; ++y) for (int x = 0; x < DW; ++x) {
+            if (x >= w || y >= h || x < clip.x0 || x >= clip.x1 || y < clip.y0 || y >= clip.y1) { CHECK(!memcmp(d[y][x], was[y][x], 8)); continue; }
+            const double u = sx + (x + .5) * kx - .5, v = sy + (y + .5) * ky - .5;
+            if (kind == NEAREST && (fabs(u + .5 - rint(u + .5)) < .01 || fabs(v + .5 - rint(v + .5)) < .01)) continue; // either texel
+            const double shade = kind == NEAREST ? soft(SW, SH, s, floor(u + .5), floor(v + .5)) : soft(SW, SH, s, u, v);
+            const double k = shade * (1 - soft(HW, HH, hole, hx + shift + x, hy + y));
+            for (int c = 0; c < 4; ++c) {
+                const double src = k * (double)(c == 3 ? alpha : color), under = in01(was[y][x][c]);
+                const double want = kind == KEEP_ALPHA && c == 3 ? under : sat(!over ? src : src + under * (kind == SUM ? 1 : 1 - k * (double)alpha));
+                // rounded to half once if copied; colour, alpha and sum if blended. A detour through bytes costs up to .01.
+                CHECK(fabs((double)d[y][x][c] - want) < (kind != USUAL ? .02 : over ? 7e-4 : 4e-4));
+            }
+            n += kind == USUAL;
+        }
+    }
+    CHECK(n > 100000);
+    return n;
+}
+
 int main(void) {
     srand(7);
     const long n = brim();
     corner();
     clears();
     desktop();
-    printf("PASS window steps without a GPU (%ld outline pixels)\n", n);
+    const long m = images(), k = shadows();
+    printf("PASS window steps without a GPU (%ld outline pixels, %ld blended, %ld of shadow)\n", n, m, k);
     return 0;
 }
