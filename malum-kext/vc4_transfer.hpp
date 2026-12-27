@@ -76,18 +76,26 @@ inline unsigned encode(Scratch &mem, uint32_t bus, bool copy, uint32_t bgra) noe
 }
 } // namespace detail
 
-// Single owner, powered and exclusively acquired V3D. The owner must supply
-// the actual PA of mem, pinned non-cacheable with no cacheable aliases.
-// After launch a fault/timeout quarantines the entire allocation and engine
-// until platform reset, even if CT1 has already consumed the command bytes.
-template <class Device> class Transfer {
+// The one owner of a powered, exclusively acquired V3D, shared by control lists and
+// QPU programs. A fault or timeout after launch quarantines the engine and all memory
+// it was given until platform reset: the job may still be running.
+template <class Device> struct Engine {
     Device &io;
+    bool quarantined = false;
+    explicit Engine(Device &device) noexcept : io(device) {}
+    Engine(const Engine &) = delete;
+    Engine &operator=(const Engine &) = delete;
+};
+
+// The owner must supply the actual PA of mem, pinned non-cacheable with no cacheable aliases.
+template <class Device> class Transfer {
+    Engine<Device> &engine;
     Scratch &mem;
     const uint64_t pa;
-    bool quarantined = false;
 
     Result run(bool copy, uint32_t bgra) noexcept {
-        if (quarantined) return Result::fault;
+        Device &io = engine.io;
+        if (engine.quarantined) return Result::fault;
         if ((pa & 4095) || pa < PI3_PHYS_BASE || pa > PI3_PANIC_PA - sizeof(Scratch))
             return Result::bad_memory;
         if (io.read(0) != 0x02443356u) return Result::unavailable;
@@ -105,7 +113,7 @@ template <class Device> class Transfer {
         const auto start = io.ticks();
         const auto limit = io.timeout_ticks();
         if (!limit) return Result::unavailable;
-        quarantined = true;
+        engine.quarantined = true;
         io.barrier();
         io.write(ct1ca, bus);
         io.barrier();
@@ -120,7 +128,7 @@ template <class Device> class Transfer {
             if (count == expected && !(status & 0x30) && !(io.read(pcs) & 0x0c)) {
                 if (io.read(ct1ca) != end) return Result::fault;
                 io.barrier();
-                quarantined = false;
+                engine.quarantined = false;
                 return Result::complete;
             }
         } while (io.ticks() - start < limit);
@@ -128,8 +136,8 @@ template <class Device> class Transfer {
     }
 
   public:
-    Transfer(Device &device, Scratch &scratch, uint64_t phys_addr) noexcept
-        : io(device), mem(scratch), pa(phys_addr) {}
+    Transfer(Engine<Device> &owner, Scratch &scratch, uint64_t phys_addr) noexcept
+        : engine(owner), mem(scratch), pa(phys_addr) {}
     Transfer(const Transfer &) = delete;
     Transfer &operator=(const Transfer &) = delete;
     Result clear(uint32_t bgra) noexcept { return run(false, bgra); }

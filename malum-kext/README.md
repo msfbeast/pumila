@@ -42,10 +42,18 @@ IOKit drivers for the Pi 5's BCM2712 and RP1 hardware. We build them as freestan
 user client. WindowServer still uses `present_cpu()`. The Pi 5 command format and GPU MMU are incompatible.
 
 * [VC4 control lists](vc4_transfer.hpp) clear or copy a private, tightly packed 800×480 image with CT1.
-* [A single QPU](vc4_qpu.hpp) converts tight RGhA or BGRA to opaque BGRA at 800×480. It optionally doubles
+* [1 to 12 QPUs](vc4_qpu.hpp) convert tight RGhA or BGRA to opaque BGRA at 800×480. It optionally doubles
   a 400×240 input with nearest-neighbor sampling and blends an 800×480 premultiplied BGRA overlay. Each
   16×4 block uses four VPM rows. RGhA indexes a 256 KiB table built from the CPU half conversion for exact
-  clamping and rounding. This test rebuilds the table and submits one job at a time. No speedup is assumed.
+  clamping and rounding. All QPUs run one program, each on its own band of the image and four VPM rows, and hold
+  the hardware mutex while they use the VPM. This test rebuilds the table for each job. No speedup is assumed.
+* One `Engine` owns the V3D for both. After a fault or timeout it refuses all further work until a reset.
+
+This conversion is a small part of a frame. Replaying the draws of one Language Chooser frame with the plug-in's CPU
+rasteriser on a Mac takes about 2,100 million instructions without its blur and mask; the conversion takes 6 to 32
+million, 0.3 to 1.4 %. So these shaders cannot make the desktop noticeably faster. What a board test can show is
+whether the V3D works and how fast it moves pixels. WindowServer's drawing is where the time goes, and its image
+blend (about 1,000 instructions a pixel) needs a faster CPU path before a GPU one is worth comparing.
 
 ### Host checks
 
@@ -56,9 +64,14 @@ python3 tests/test_pi3_vc4.py -v
 python3 tests/pi/build_vc4_probe.py --out build/vc4
 ```
 
+`test_image_on_a_model_gpu` runs the real test image in QEMU up to its last message. QEMU has no V3D, so a debugger
+connection answers `vc4_read`, `vc4_write` and the QPU-enable request from [the model](../tests/drivers/vc4_model.hpp).
+This covers the ARM code and its register sequence, and nothing of a real V3D.
+
 The host models decode packets and QPU instructions under ASan/UBSan and in release mode. They compare
 all output pixels against the CPU canvas and exercise malformed addresses, queue failures, stalls, counter
-wrap, output corruption and guard damage. The instruction interpreter covers only the emitted subset.
+wrap, output corruption and guard damage. QPUs run interleaved in a random order. The model allows VPM use only with
+the mutex and at most four queued TMU reads, which is stricter than the chip may be. The instruction interpreter covers only the emitted subset.
 QEMU raspi3b checks ARM startup, UART, mailbox and the expected firmware refusal before V3D access.
 Neither models GPU timing, coherency or real VC4 execution.
 
@@ -89,13 +102,17 @@ Use a separately reviewed, standalone Pi 3B/3B+ firmware boot with the full firm
 at 0x80000, MMU and data cache off, no initrd or other payload, exclusive V3D and UART at 115200 8N1.
 Do not substitute this image into a macOS boot. Verify the firmware ARM split, direct bus alias and
 exclusive physical ranges before use. Scratch starts at 0x10000000 and Frame at 0x11000000.
+Use `start.elf` and `fixup.dat` with a `gpu_mem` above 16. With `gpu_mem=16`, which the macOS card files set, the
+firmware loads its cut-down version, which has no 3D. macOS on the Pi 3 is laid out for that split, so using
+the V3D there also needs a new memory layout with less RAM for macOS.
 The firmware memory query alone cannot prove ownership. The probe checks board revision, ARM RAM and
 QPU enable before accessing the V3D register window. There is no GPU address isolation.
 
 Capture the build SHA-256, firmware revision, boot configuration and raw UART for each cold boot.
-Require eight complete QPU cases followed by clear and copy and the final `VC4: offscreen pixels passed`.
+Require 40 complete QPU cases (eight modes on 1, 4, 8 and 12 QPUs, then eight repeats) followed by clear and copy and the final `VC4: offscreen pixels passed`.
 Any failure parks the CPU with the buffers reserved until reset. The two-second job deadline bounds
-polling on a responsive bus only. Before display integration, validate cache visibility, address ownership,
+polling on a responsive bus only. `us` is the time from the first submission until all QPUs had finished; compare it
+across QPU counts, with the V3D clock printed as `VC4: Hz`. Before display integration, validate cache visibility, address ownership,
 repeat submissions, recovery and the cost of staging against CPU scanout on the same board.
 
 References include the [Broadcom VC4 guide](https://docs.broadcom.com/doc/12358545) sections 3, 4 and 7

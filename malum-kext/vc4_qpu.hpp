@@ -4,11 +4,21 @@
 #include "display_scanout.hpp"
 
 namespace malum::vc4 {
-// Private contiguous memory for one exclusive QPU. No externally supplied
+// What one QPU reads at its start, in this order.
+struct Uniforms {
+    uint32_t source, overlay, output, blocks, vpm, store;
+};
+
+// Private contiguous memory for exclusive QPUs. No externally supplied
 // code, uniforms or addresses. Only tight RGhA or BGRA and premultiplied BGRA inputs.
 struct alignas(4096) Frame {
     static constexpr unsigned pixels = Scratch::width * Scratch::height;
+    static constexpr unsigned max_qpus = 12;
     uint64_t code[512];
+    union {
+        Uniforms uniforms[max_qpus];
+        uint32_t uniform_page[1024];
+    };
     uint32_t lut[65536];
     uint64_t source[pixels];
     uint32_t overlay[pixels];
@@ -45,6 +55,9 @@ class Program {
         step,
         foreground,
         weight,
+        row, // four rows of a block, until this QPU may use the VPM
+        vpm_setup = row + 4,
+        store_setup,
         r0 = 32,
         r1,
         r2,
@@ -55,7 +68,9 @@ class Program {
         vpm = 48,
         setup = 49,
         dma = 50,
-        tmu = 56
+        mutex = 51,
+        tmu = 56,
+        uniform = 128 // read address 32, which is r0's number here
     };
     enum Op { add = 12, sub = 13, shr = 14, shl = 17, band = 20, bor = 21, sat = 30 };
     static constexpr unsigned imm(unsigned n) { return 64 + n; }
@@ -70,6 +85,10 @@ class Program {
     void alu(unsigned op, uint64_t dst, unsigned a, unsigned b, bool flags = false, bool swap = false) {
         uint64_t ra = discard, rb = discard, signal = 1;
         auto mux = [&](unsigned src) -> uint64_t {
+            if (src == uniform) {
+                ra = 32;
+                return 6;
+            }
             if (src >= 64) {
                 signal = 13;
                 rb = src - 64;
@@ -95,7 +114,7 @@ class Program {
         }
         emit(word);
     }
-    void move(Reg dst, Reg src, bool b = false) { alu(bor, dst, src, src, false, b); }
+    void move(unsigned dst, unsigned src, bool b = false) { alu(bor, dst, src, src, false, b); }
     void loop(Reg counter, unsigned target) {
         alu(sub, counter, counter, imm(1), true);
         // All lanes nonzero. Relative to PC after the three delay slots.
@@ -153,19 +172,40 @@ class Program {
 
   public:
     explicit Program(Frame &f) : mem(f) {}
+    static constexpr unsigned pitch = Scratch::width * 4;
+    static constexpr unsigned source_pitch(Mode mode) {
+        return (pitch * (mode.bgra ? 1 : 2)) >> mode.doubled;
+    }
+    // One program for every QPU, so that a slice's instruction cache holds it once. Each QPU gets a band
+    // of 16x4 blocks and four VPM rows of its own.
+    void bands(uint32_t bus, Mode mode, unsigned qpus) {
+        constexpr unsigned blocks = Scratch::height / 4;
+        for (unsigned i = 0; i < qpus; ++i) {
+            const unsigned first = blocks * i / qpus, line = 4 * first;
+            mem.uniforms[i] = {
+                uint32_t(bus + offsetof(Frame, source) + (line >> mode.doubled) * source_pitch(mode)),
+                uint32_t(bus + offsetof(Frame, overlay) + line * pitch),
+                uint32_t(bus + offsetof(Frame, output) + line * pitch),
+                blocks * (i + 1) / qpus - first,
+                0x1a00 | 4 * i,           // horizontal 32-bit VPM, stride one
+                0x82104000 | 4 * i << 7}; // store four rows, 16 words, horizontal
+        }
+    }
     unsigned build(uint32_t bus, Mode mode) {
         const auto [double_size, composite, bgra] = mode;
-        constexpr unsigned pitch = Scratch::width * 4;
         static_assert(Scratch::width % 16 == 0 && Scratch::height % 4 == 0);
-        const unsigned src_pitch = (pitch * (bgra ? 1 : 2)) >> double_size;
-        load(r0, bus + offsetof(Frame, source));
+        const unsigned src_pitch = source_pitch(mode);
+        move(r0, uniform);
         alu(shr, r1, element, imm(double_size));
         alu(shl, r1, r1, imm(bgra ? 2 : 3));
         alu(add, input, r0, r1);
-        load(r0, bus + offsetof(Frame, overlay));
+        move(r0, uniform);
         alu(shl, r1, element, imm(2));
         alu(add, layer, r0, r1);
-        load(output, bus + offsetof(Frame, output));
+        move(output, uniform);
+        move(y, uniform);
+        move(vpm_setup, uniform);
+        move(store_setup, uniform);
         load(sixteen, 16);
         load(mask, 65535);
         load(table, bus + offsetof(Frame, lut));
@@ -174,11 +214,9 @@ class Program {
         load(byte_mask, 255);
         load(rounding, 128);
         load(step, 64);
-        load(y, Scratch::height / 4);
         const unsigned vertical = count;
         load(x, Scratch::width / 16);
         const unsigned horizontal = count;
-        load(setup, 0x1a00, true); // horizontal 32-bit VPM, stride one
         for (unsigned j = 0; j < 4; ++j) {
             const unsigned offset = (j >> double_size) * src_pitch;
             if (bgra) {
@@ -189,12 +227,18 @@ class Program {
             } else
                 convert(offset);
             if (composite) blend(j * pitch);
-            move(vpm, r3);
+            move(row + j, r3);
         }
+        // The references do not say whether QPUs may set up and start stores at the same time, so one at a time.
+        move(r0, mutex); // waits for it
+        move(setup, vpm_setup, true);
+        for (unsigned j = 0; j < 4; ++j)
+            move(vpm, row + j);
         load(setup, 0xc0000000 | (pitch - 64), true);
-        load(setup, 0x82104000, true); // four rows, 16 words, horizontal
+        move(setup, store_setup, true);
         move(dma, output, true);
         move(r0, dma); // VPM store wait
+        move(mutex, r0);
         load(r0, (bgra ? 64 : 128) >> double_size);
         alu(add, input, input, r0);
         move(r0, step);
@@ -221,11 +265,19 @@ class Program {
 // Standalone firmware test only. Exclusive, cache-disabled ARM mapping and
 // reset-lifetime allocation. No concurrent CT jobs or firmware V3D clients.
 // On any post-submit failure the harness must stop until a board reset.
-template <class Device> Result run_frame(Device &io, Frame &frame, uint64_t pa, Mode mode) {
+// `elapsed`: ticks from the first submission until all QPUs had finished.
+template <class Device>
+Result run_frame(Engine<Device> &engine, Frame &frame, uint64_t pa, Mode mode, unsigned qpus = 1,
+                 uint64_t *elapsed = nullptr) {
+    Device &io = engine.io;
+    if (engine.quarantined) return Result::fault;
     if ((pa & 4095) || pa < PI3_PHYS_BASE || pa > PI3_PANIC_PA - sizeof(Frame)) return Result::bad_memory;
     const auto limit = io.timeout_ticks();
     if (!limit) return Result::unavailable;
     if (io.read(0) != 0x02443356) return Result::unavailable;
+    const auto ident = io.read(4); // slices in bits 4-7, QPUs in each in bits 8-11
+    if (!qpus || qpus > Frame::max_qpus || qpus > ((ident >> 4) & 15) * ((ident >> 8) & 15))
+        return Result::unavailable;
     constexpr unsigned queue = 0x43c, errors = 0xf20;
     auto state = io.read(queue);
     const auto ct = io.read(0x100) | io.read(0x104);
@@ -234,28 +286,35 @@ template <class Device> Result run_frame(Device &io, Frame &frame, uint64_t pa, 
         uint8_t(state >> 8) != uint8_t(state >> 16))
         return Result::busy;
     const uint32_t bus = uint32_t(pa) | 0xc0000000u;
-    if (!detail::Program(frame).build(bus, mode)) return Result::bad_memory;
+    detail::Program program(frame);
+    if (!program.build(bus, mode)) return Result::bad_memory;
+    program.bands(bus, mode, qpus);
     if (!mode.bgra)
         for (unsigned i = 0; i < 65536; ++i)
             frame.lut[i] = display::scanout::half_to_byte(i);
     io.barrier();
-    io.write(0x504, 1); // reserve 256 bytes of VPM before any vertex work
+    io.write(0x504, qpus); // reserve 256 bytes of VPM for each before any vertex work
     io.barrier();
-    if ((io.read(0x504) & 31) != 1) return Result::unavailable;
+    if ((io.read(0x504) & 31) != qpus) return Result::unavailable;
     io.write(0x20, 4);          // L2 clear
     io.write(0x24, 0x0f0f0f0f); // clear all four slice caches
-    io.write(0x434, 0);
-    io.write(0x438, 0);
     io.barrier();
+    engine.quarantined = true;
     const auto start = io.ticks();
-    const uint8_t expected = uint8_t((state >> 8) + 1);
-    io.write(0x430, bus);
-    io.barrier();
+    const uint8_t expected = uint8_t((state >> 8) + qpus);
+    for (unsigned i = 0; i < qpus; ++i) {
+        io.write(0x434, uint32_t(bus + offsetof(Frame, uniforms) + i * sizeof(Uniforms)));
+        io.write(0x438, sizeof(frame.uniform_page) / 4); // a limit, in words or bytes: enough for both
+        io.write(0x430, bus);                            // queues the program with the two above
+        io.barrier();
+    }
     do {
         state = io.read(queue);
         if ((state & 128) || (io.read(errors) & 0xefff)) return Result::fault;
         if (!(state & 63) && uint8_t(state >> 8) == expected && uint8_t(state >> 16) == expected) {
+            if (elapsed) *elapsed = io.ticks() - start;
             io.barrier();
+            engine.quarantined = false;
             return Result::complete;
         }
     } while (io.ticks() - start < limit);

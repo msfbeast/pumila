@@ -2,7 +2,9 @@
 #pragma once
 #include "vc4_qpu.hpp"
 namespace malum::vc4 {
-template <class Device> Result check_frame(Device &io, Frame &frame, uint64_t pa, Mode mode) {
+template <class Device>
+Result check_frame(Engine<Device> &engine, Frame &frame, uint64_t pa, Mode mode, unsigned qpus = 1,
+                   uint64_t *elapsed = nullptr) {
     constexpr unsigned guard = 0x96cd7b24;
     for (auto &v : frame.before)
         v = guard;
@@ -16,7 +18,7 @@ template <class Device> Result check_frame(Device &io, Frame &frame, uint64_t pa
         frame.overlay[i] = (a << 24) | ((a & (i >> 8)) << 16) | ((a / 2) << 8) | a;
         frame.output[i] = 0;
     }
-    auto status = run_frame(io, frame, pa, mode);
+    auto status = run_frame(engine, frame, pa, mode, qpus, elapsed);
     if (status != Result::complete) return status;
     for (unsigned i = 0; i < Frame::pixels; ++i) {
         unsigned src = mode.doubled ? (i / 1600) * 400 + (i % 800) / 2 : i;

@@ -49,6 +49,7 @@ def build(output):
                 "malum-xlate/pi3/malum_el2_pi3.ld",
                 "--gc-sections",
                 "--oformat=binary",
+                f"-Map={target}.map",
                 *objects,
                 "-o",
                 target,
@@ -58,6 +59,7 @@ def build(output):
             timeout=30,
         )
         target.replace(image)
+        Path(f"{target}.map").replace(f"{image}.map")
     print(hashlib.sha256(image.read_bytes()).hexdigest(), image)
     return image
 
