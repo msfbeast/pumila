@@ -228,15 +228,35 @@ card-backed disk (`sd_disk.c`) takes a lock and has run on four cores in QEMU. A
 atomic finds the physical page, then writes through the kernel's own mapping. Interrupts are masked in between, but
 nothing stops another CPU from unmapping the page in that time, as in the Pi 5 version of the shim.
 
-Results so far, all in QEMU 11.1.2 on 27 Dec 2026:
+Results in QEMU 11.1.2 on 27–28 Dec 2026:
 
 - Two cores: five cold boots in a row and a 955 s stress run passed, on a build slightly older than the final one.
 - Four cores: five runs completed and passed, each with the shell, 4 active CPUs, contended atomics, remapping,
   copy-on-write snapshots, memory fill and process spawning. The card files with `CONSOLE=screen` reach the prompt.
-  **The planned 30-minute run was stopped early, at about 9.5 minutes without a fault, so long-term stability is not
-  proven.**
+- On 28 Dec, `make smp-check CPUS=4 STRESS_SECONDS=1800` passed 85 rounds in 1,802.83 s with zero
+  EL2 faults. One-round checks with `CPUS=1` and `CPUS=2` passed on the same revision. The RAMDisk
+  runs had no refetch reports. Use the aged-fetch guest test and a GUI boot to exercise that path.
 - No multicore build has run on a real board, and speed on 1, 2 and 4 cores has not been compared under equal conditions.
 
 `make smp-check` runs `tests/guest/smp_guest.c` in a copy of the RAMDisk and reads each CPU's counters (`Pi3Stats` in
 `smp.h`) through QEMU's monitor. A failed run also saves all registers. `make smp-probe CPUS=2` stops at the first
 `CPU_ON`, to check how secondaries start.
+
+### Pi 3 instruction refetch diagnostics
+
+When the EL1 compatibility shim cannot read a trapped instruction, it can return to the same PC so XNU
+can resolve a translation or access-flag fault. The diagnostic HVC predates this distinction. EL2 checks
+the synthetic marker against the failing stage-1 PAR before counting a retry. Real opcodes, permission
+failures and unexpected syndromes still use the regular fault counter and UART failure path.
+
+After a consistent snapshot EL2 invalidates the current CPU's EL1 translations for this VM before
+retrying. A page-specific invalidation left a warm fetch usable at offset 0x800 in QEMU raspi3b.
+The regression in `tests/test_pi3_guest.c` requires an instruction abort after aging, then a successful
+fetch after the guest restores the access flag. The local flush costs extra TLB misses on retries.
+
+`smp_check.py` reads the original 36 words of `Pi3Stats` plus 13 words per CPU. Use a monitor and EL2 image
+built from the same revision. Under `stats.cpu[i].refetch`, `translation` and `access_flag` count reports,
+not confirmed completions. `no_leaf` counts samples without a valid guest L3 leaf. Each CPU retains its latest
+PC, PAR, roots and guest and shadow PTEs. EL2 compares the 16 KiB guest mapping with all four 4 KiB shadow
+entries under the translation lock. This snapshot can postdate the original translation attempt. The first
+inconsistency freezes the sample, sets `mismatches` and counts a hard fault. No access bits are forced.

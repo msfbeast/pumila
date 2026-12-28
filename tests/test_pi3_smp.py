@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import select
+import struct
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,38 @@ import unittest
 PI3 = Path(__file__).resolve().parents[1] / "malum-xlate/pi3"
 sys.path[:0] = [str(PI3), str(PI3.parent)]
 import boot_vma2_pi3_qemu as boot  # noqa: E402
+import smp_check  # noqa: E402
+
+
+class TestRefetchStats(unittest.TestCase):
+    def test_cpu_rows_and_failure_gate(self):
+        # Original 36-word layout followed by four 13-word samples.
+        words = [0] * 88
+        words[32:36] = [8192, 3, 4, 5]
+        words[75:] = [1, 2, 1, 0, 0x188C6F528, 0x817, 0x3000000, 0x700000,
+                      0x12B982C3, 0x12B982C3, 0x12B992C3, 0x12B9A2C3, 0x12B9B2C3]
+
+        class Monitor:
+            def read(self, address, size, scratch):
+                return struct.pack("<88Q", *words)[:size]
+
+        def sample():
+            return smp_check.read_stats(Monitor(), 0, Path("unused"))
+
+        stats = sample()
+        self.assertEqual(stats["root_loads"], 5)
+        self.assertEqual(stats["cpu"][2]["refetch"]["access_flag"], 0)
+        last = stats["cpu"][3]["refetch"]
+        self.assertEqual((last["translation"], last["access_flag"], last["no_leaf"]), (1, 2, 1))
+        self.assertEqual(last["shadow_pte"], words[-4:])
+        smp_check.check_stats(stats, 4, complete=False)
+        words[78] = 1
+        with self.assertRaisesRegex(RuntimeError, "mismatch on CPU 3"):
+            smp_check.check_stats(sample(), 4, complete=False)
+        words[78] = 0
+        words[30] = 1
+        with self.assertRaisesRegex(RuntimeError, "faults on CPU 3"):
+            smp_check.check_stats(sample(), 4, complete=False)
 
 
 class TestPi3Startup(unittest.TestCase):
@@ -86,6 +119,7 @@ class TestPi3Guest(unittest.TestCase):
 SECTIONS {{
   . = {entry:#x};
   .text : {{ *(.text.boot) *(.text*) *(.rodata*) }}
+  .vectors : ALIGN(4096) {{ *(.vectors) }}
   .data : ALIGN(4096) {{ *(.data*) *(.bss*) *(COMMON) }}
 }}
 """

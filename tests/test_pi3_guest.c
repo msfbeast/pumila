@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* A small EL1 guest, loaded where XNU goes, under the unmodified hypervisor. Checks what a guest sees of PSCI, CPU
- * identity, timers and SGIs. Runs with its MMU off throughout. */
+ * identity, timers and SGIs. CPU 0 also enables its MMU for the final refetch check. */
 #include "pi3_layout.h"
 #include <stdint.h>
 
@@ -143,6 +143,51 @@ static void test_sgis(unsigned cpu) {
     }
 }
 
+/* Cold QEMU RAM at PI3_RD_PA is unused in this guest. Give a single RET
+ * a second mapping at offset 0x800 (exercise a fetch away from the 4 KiB
+ * boundary), warm its fetch translation, then let the guest age
+ * that page. Only a synchronous EL1h abort at that alias may resume. */
+extern char test_vectors[], test_ret[];
+__asm__(".section .vectors, \"ax\"\ntest_vectors:\n.space 512\n"
+        "mrs x9, esr_el1\nmrs x10, elr_el1\ncmp x10, x11\nb.ne .\n"
+        "msr elr_el1, x30\neret\n.balign 2048\ntest_ret:\nret\n.text\n");
+
+static uint64_t try_fetch(uint64_t va) {
+    uint64_t syndrome;
+    __asm__ volatile("mov x9, xzr\nmov x11, %1\nblr x11\nmov %0, x9"
+                     : "=r"(syndrome) : "r"(va) : "x9", "x10", "x11", "x30", "cc", "memory");
+    return syndrome;
+}
+
+static void test_aged_fetch(void) {
+    volatile uint64_t *root = (volatile uint64_t *)PI3_RD_PA;
+    volatile uint64_t *l2 = root + 2048, *l3 = l2 + 2048;
+    const uint64_t code = (uintptr_t)test_ret;
+    const uint64_t va = 0x0a000000 | (code & 0x3fff);
+    root[0] = (uintptr_t)l2 | 3;
+    l2[2] = 0x04000701; /* guest code and stacks, identity mapped */
+    l2[4] = PI3_RD_PA | 0x701;
+    l2[5] = (uintptr_t)l3 | 3;
+    l2[31] = 0x3e000405; /* UART, Device-nGnRnE */
+    l3[0] = (code & ~0x3fffULL) | 0x783;
+    const uint64_t tcr = (1ULL << 32) | (1ULL << 23) | (17u << 16) | (2u << 14) | 0x3511;
+    __asm__ volatile("dsb ish\nmsr vbar_el1, %0\nmsr mair_el1, %1\nmsr tcr_el1, %2\n"
+                     "msr ttbr0_el1, %3\nisb\nmsr sctlr_el1, %4\nisb"
+                     :: "r"(test_vectors), "r"(255ULL), "r"(tcr), "r"(root), "r"(0x30d00801ULL) : "memory");
+    CHECK(!try_fetch(va));
+    l3[0] &= ~0x400ULL;
+    uint64_t par;
+    __asm__ volatile("dsb ish\nat s1e1r, %1\nisb\nmrs %0, par_el1" : "=r"(par) : "r"(va) : "memory");
+    CHECK(par == 0x817);
+    CHECK(psci(0x77770001, va, 0xdead000b, par) == 0);
+    uint64_t esr = try_fetch(va);
+    CHECK((esr >> 26) == 0x21 && (esr & 63) == 11);
+    CHECK(!(l3[0] & 0x400));
+    l3[0] |= 0x400;
+    __asm__ volatile("dsb ishst\ntlbi vaae1is, %0\ndsb ish\nisb" :: "r"(va >> 12) : "memory");
+    CHECK(!try_fetch(va));
+}
+
 _Noreturn void guest_main(uint64_t context) {
     uint64_t mpidr, sctlr;
     __asm__ volatile("mrs %0, mpidr_el1\nmrs %1, sctlr_el1" : "=r"(mpidr), "=r"(sctlr));
@@ -158,7 +203,14 @@ _Noreturn void guest_main(uint64_t context) {
     barrier(cpu, 1);
     test_timers(cpu);
     test_sgis(cpu);
+    /* The shim sends these reports before returning to the same EL0 PC.
+     * They must not trip the host's UNHANDLED gate, even with no leaf. */
+    CHECK(psci(0x77770001, 0x188c6f528, 0xdead000b, 0x817) == 0);
+    CHECK(psci(0x77770001, 0x188c6f528, 0xdead0007, 0x80f) == 0);
     barrier(cpu, 1000);
-    if (!cpu) print("GUEST PASS\n");
+    if (!cpu) {
+        test_aged_fetch();
+        print("GUEST PASS\n");
+    }
     for (;;) __asm__ volatile("wfe");
 }

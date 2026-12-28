@@ -31,6 +31,9 @@ void shadow_mmu_sync_active_roots(void);
 /* Perform atomic LSE op on Stage-2 write-protected guest PT IPA and sync Shadow MMU. */
 void shadow_mmu_lse_hvc(TrapFrame *tf);
 
+/* Consume only the shim's retryable lookup reports. All others follow the normal fault path. */
+int shadow_mmu_record_refetch(uint64_t pc, uint64_t marker, uint64_t par);
+
 /* Debug dump guest 16K + shadow 4K walk for a TTBR0 user VA. */
 void shadow_mmu_debug_walk_user(uint64_t va);
 

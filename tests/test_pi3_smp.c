@@ -238,6 +238,42 @@ static void test_sharing(uint64_t base, unsigned steps) {
     load_ttbr0(0x8000000ULL);
 }
 
+/* Retry reports are distinct from real EL0 opcodes, even a word that
+ * happens to have the same value as the shim's synthetic marker. */
+static void test_refetch(uint64_t base) {
+    unsigned cpu = cpu_index();
+    RefetchStats *r = &pi3_stats.refetch[cpu];
+    uint64_t faults = pi3_stats.cpu[cpu].faults;
+    const uint64_t leaf = base + 0x8000;
+    CHECK(!shadow_mmu_record_refetch(0, 0xdead000b, 0x18000814)); /* aligned opcode PA */
+    CHECK(!shadow_mmu_record_refetch(0, 0xdead000b, 0x80f)); /* mismatched FST */
+    CHECK(!shadow_mmu_record_refetch(0, 0xdead000f, 0x81f)); /* permission */
+    CHECK(!shadow_mmu_record_refetch(0, 0xdead0100, 0x18000000)); /* phystokv */
+    CHECK(!shadow_mmu_record_refetch(0, 0xdead000b, 0xa17)); /* stage 2 */
+    CHECK(!shadow_mmu_record_refetch(1, 0xdead000b, 0x817));
+    CHECK(!shadow_mmu_record_refetch(1ULL << 47, 0xdead000b, 0x817));
+    CHECK(!r->translation && !r->access_flag);
+    guest_store(leaf, 0);
+    CHECK(shadow_mmu_record_refetch(0x1000, 0xdead0007, 0x80f));
+    CHECK(r->translation == 1 && r->no_leaf == 1);
+    for (unsigned af = 0; af < 2; ++af) {
+        uint64_t entry = 0x80200000180002c3ULL | (af << 10);
+        guest_store(leaf, entry);
+        CHECK(shadow_mmu_record_refetch(0x3ffc, 0xdead000b, 0x817));
+        CHECK(r->guest_pte == entry && r->guest_root == base && r->pc == 0x3ffc);
+        for (unsigned i = 0; i < 4; ++i)
+            CHECK(r->shadow_pte[i] == (entry & ~(1ULL << 63)) + i * 4096);
+    }
+    CHECK(r->access_flag == 2 && !r->mismatches && pi3_stats.cpu[cpu].faults == faults);
+    /* Desynchronise only the fourth subpage. A lookup on the first must detect it. */
+    shadow_entry(0)[3] ^= 0x400;
+    CHECK(shadow_mmu_record_refetch(0, 0xdead000b, 0x817));
+    CHECK(r->mismatches == 1 && pi3_stats.cpu[cpu].faults == faults + 1);
+    CHECK(!(r->shadow_pte[3] & 0x400));
+    guest_store(leaf, 0x18000403);
+    check_translation(0x18000403);
+}
+
 static void test_cpu(unsigned cpu) {
     access_gic(0x1000, 1, 3);
     CHECK(access_gic(0x800, 0, 0) == (0x01010101u << cpu));
@@ -283,6 +319,7 @@ static void test_cpu(unsigned cpu) {
         test_sharing(base + 0x1200000ULL, 12000);
     barrier(6);
     check_translation(0x18000403);
+    if (!cpu) test_refetch(base);
     if (!cpu) test_unchanged_store(base);
     if (!cpu) test_pair_store(base);
 #ifdef SHADOW_POOL_END

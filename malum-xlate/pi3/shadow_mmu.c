@@ -670,6 +670,81 @@ void shadow_mmu_sync_active_roots(void) {
     __asm__ volatile("dsb ish\ntlbI vmalle1is\ndsb ish\nisb" ::: "memory");
 }
 
+/* Read only complete tables in the matching RAM arena, never a device
+ * address from a guest descriptor. Caller holds translation_lock. */
+static const volatile uint64_t *user_leaf(uint64_t root, uint64_t va, int guest) {
+    const unsigned bits = guest ? 11 : 9;
+    const uint64_t mask = guest ? 0x0000ffffffffc000ULL : 0x0000fffffffff000ULL;
+    const uint64_t low = guest ? PI3_PHYS_BASE : SHADOW_POOL_PA;
+    const uint64_t end = guest ? PI3_ARM_IO_BASE : SHADOW_POOL_END;
+    uint64_t table = root & mask;
+    for (unsigned shift = guest ? 36 : 39; ; shift -= bits) {
+        if (table < low || table >= end) return 0;
+        const volatile uint64_t *entry = (const volatile uint64_t *)table + ((va >> shift) & ((1u << bits) - 1));
+        if (shift == bits + 3) return entry;
+        uint64_t desc = *entry;
+        if ((desc & 3) != 3) return 0;
+        table = desc & mask;
+    }
+}
+
+/* The existing EL1 diagnostic HVC carries either an opcode and aligned PA
+ * or 0xdead00<FST> and PAR_EL1. Match both fields and the shim's retry
+ * classes so a real undefined word, permission fault or failed KVA lookup
+ * cannot disappear from the hard fault count. */
+int shadow_mmu_record_refetch(uint64_t pc, uint64_t marker, uint64_t par) {
+    const unsigned fst = (par >> 1) & 63;
+    /* Only the observed A53 stage-1 PAR fault format. Other syndromes,
+     * including stage-2 / table-walk failures, stay on the fault path. */
+    if ((pc & 3) || (pc >> 47) || par != (0x801u | (fst << 1)) || marker != (0xdead0000u | fst) ||
+        fst < 4 || fst > 11) return 0;
+
+    RefetchStats *r = &pi3_stats.refetch[cpu_index()];
+    if (fst < 8) ++r->translation;
+    else ++r->access_flag;
+    if (r->mismatches) return 1;
+
+    /* The two UART walks used to span guest updates by other cores. Read
+     * both trees together. The original AT can still predate an update. */
+    smp_lock(&translation_lock);
+    r->pc = pc;
+    r->par = par;
+    r->guest_root = current_space.guest_ttbr0;
+    r->shadow_root = current_space.shadow_ttbr0;
+    const volatile uint64_t *guest = user_leaf(r->guest_root, pc, 1);
+    const volatile uint64_t *shadow = user_leaf(r->shadow_root, pc & ~0x3fffULL, 0);
+    r->guest_pte = guest ? *guest : 0;
+    const uint64_t first = (r->guest_pte & 0x0000ffffffffc000ULL) | convert_leaf_attrs(r->guest_pte, 3);
+    unsigned mismatch = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        r->shadow_pte[i] = shadow ? shadow[i] : 0;
+        mismatch |= r->shadow_pte[i] != first + (i << 12);
+    }
+    if ((r->guest_pte & 3) != 3) {
+        ++r->no_leaf;
+        /* A disappeared mapping may legitimately fault again. A valid
+         * subpage left behind by an unmap is a real discrepancy. */
+        mismatch = 0;
+        for (unsigned i = 0; i < 4; ++i) mismatch |= (r->shadow_pte[i] & 1);
+    }
+    if (mismatch) {
+        ++r->mismatches;
+        ++pi3_stats.cpu[cpu_index()].faults;
+    }
+    smp_unlock(&translation_lock);
+    if (mismatch) {
+        uart_puts_raw("[SHADOW-MMU] refetch mirror mismatch\n");
+    } else {
+        /* AT walked a missing/aged descriptor after an instruction fetch
+         * succeeded. Drop stale local translations so ERET retries through
+         * the normal XNU fault path. A VA-only TLBI failed to evict a warm
+         * fetch at offset 0x800 under raspi3b TCG. This rare path leaves
+         * other CPUs, guest access flags and permissions alone. */
+        __asm__ volatile("dsb ishst\ntlbi vmalle1\ndsb ish\nisb" ::: "memory");
+    }
+    return 1;
+}
+
 void shadow_mmu_debug_walk_user(uint64_t va) {
     uint64_t g_l1_pa = current_space.guest_ttbr0 & 0x0000ffffffffc000ULL;
     uart_puts_raw("\n  [GWALK] g_ttbr0="); uart_hex_raw(current_space.guest_ttbr0);

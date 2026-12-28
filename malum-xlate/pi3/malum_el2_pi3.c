@@ -212,6 +212,11 @@ void el2_handle_sync(TrapFrame *tf) {
             if (ec == 0x17u) tf->elr += 4;
             return;
         }
+        if (fid == 0x77770001ULL && shadow_mmu_record_refetch(tf->x[1], tf->x[2], tf->x[3])) {
+            tf->x[0] = 0;
+            if (ec == 0x17u) tf->elr += 4;
+            return;
+        }
         if (fid == 0x77770001ULL || fid == 0x77770002ULL) {
             /* Rewritten instructions are routine: a few are enough. Each one we cannot run crashes a program. */
             uint32_t *const logs = fid == 0x77770001ULL ? &g_el0_unhandled[cpu_index()] : &g_el0_logs[cpu_index()];

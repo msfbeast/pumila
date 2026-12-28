@@ -55,18 +55,26 @@ class Monitor:
 
 def read_stats(monitor: Monitor, address: int, scratch: Path) -> dict:
     """Pi3Stats in smp.h."""
-    words = struct.unpack("<36Q", monitor.read(address, 36 * 8, scratch))
+    layout = struct.Struct("<88Q")
+    words = layout.unpack(monitor.read(address, layout.size, scratch))
+    sample_fields = ("translation", "access_flag", "no_leaf", "mismatches",
+                     "pc", "par", "guest_root", "shadow_root", "guest_pte")
     cpus = []
     for c in range(4):
         row = words[c * 8 : c * 8 + 8]
         cpus.append(dict(timers=row[0], sgi_from=list(row[1:5]), user_irqs=row[5], faults=row[6], lock_wait_ticks=row[7]))
+        start = 36 + 13 * c
+        sample = words[start : start + 13]
+        cpus[-1]["refetch"] = dict(zip(sample_fields, sample[:9]), shadow_pte=list(sample[9:]))
     names = ("shadow_bytes", "roots_built", "evictions", "root_loads")
-    return dict(cpu=cpus, **dict(zip(names, words[32:])))
+    return dict(cpu=cpus, **dict(zip(names, words[32:36])))
 
 
 def check_stats(stats: dict, cpus: int, *, complete: bool) -> None:
     """Every CPU must have no faults and, once the workload has run, its own timer, user code and all-to-all SGIs."""
     for c, row in enumerate(stats["cpu"]):
+        if row["refetch"]["mismatches"]:
+            raise RuntimeError(f"guest/shadow refetch mismatch on CPU {c}")
         if row["faults"]:
             raise RuntimeError(f"EL2 counted {row['faults']} faults on CPU {c}")
         if c >= cpus and (row["timers"] or row["user_irqs"] or any(row["sgi_from"])):
