@@ -4,7 +4,8 @@ Experimental bare-metal **Raspberry Pi 3 (BCM2837 / Cortex-A53, ARMv8.0-A)** por
 [ProjectMalum](https://github.com/Cam396/ProjectMalum), booting Apple `macOS 27.2.1` (`26B131`,
 `vma2`) in `qemu-system-aarch64 -M raspi3b` first toward a serial UART + 800x480 framebuffer
 Darwin shell. On 27 Dec 2026 it also booted on a real Raspberry Pi 3 Model B (revision `a02082`) from a
-microSD card, to the single-user `localhost:/ root#` prompt on an HDMI screen.
+microSD card, to the single-user `localhost:/ root#` prompt on an HDMI screen. On 28 Dec 2026 the full macOS desktop
+ran on the same board, on one core and on four (see "On a real board").
 
 ## What Makes Pi 3 Different From Pi 5
 
@@ -130,7 +131,7 @@ make boot-ramdisk  # Boot kernel + 356 MiB APFS Restore RAMDisk in QEMU raspi3b
   `/sbin/launchd` in EL0, which enters single-user mode and starts `bash`. The root shell takes
   input over serial and runs `/bin/ls` and `/usr/bin/uname`. The prompt appears about 25 to 40 s
   into the boot. There is no dyld shared cache on the RAMDisk.
-- Graphics: in QEMU only so far, WindowServer starts and draws. See "Graphics".
+- Graphics: WindowServer starts and draws, in QEMU and on a real board. See "Graphics".
 - Cryptography: QEMU's `raspi3b` has the ARMv8 Cryptography Extensions, physical BCM2837 does not. The
   kernel also boots to the shell on a QEMU 11.1.2 copy patched to report and allow none
   (`ID_AA64ISAR0_EL1 = 0x10000`), and SHA-1/SHA-256 digests computed there in user space match stock
@@ -140,9 +141,9 @@ make boot-ramdisk  # Boot kernel + 356 MiB APFS Restore RAMDisk in QEMU raspi3b
   tracked page that a live root still links it, and otherwise stops tracking it. Shadow pages are reused
   once their table is unlinked. An unlinked page that nobody writes stays tracked, which is harmless.
 - Real hardware: one Raspberry Pi 3 Model B boots `make sdcard CONSOLE=screen` to the shell prompt, which bash
-  prints about 9 seconds into macOS's own clock. Only that boot is proven: no command has been typed on the
-  board, nothing has run for long, and the serial version and the 3B+ are untested. QEMU does not model
-  caches, so a cache or TLB maintenance fault could still show up only on a board. This board's `REVIDR_EL1`
+  prints about 9 seconds into macOS's own clock. The desktop card runs on it too (see "On a real board"). The longest
+  run so far is about 22 minutes, and the serial version and the 3B+ are untested. QEMU does not model caches, so a
+  cache or TLB maintenance fault could still show up only on a board. This board's `REVIDR_EL1`
   is `0x80`, bit 8 clear, so it does need the erratum 843419 fix.
 
 ## Attribution
@@ -152,13 +153,13 @@ Based on [Cam396/ProjectMalum](https://github.com/Cam396/ProjectMalum). See `LIC
 
 ## Graphics
 
-An experiment that has only run in QEMU, with a trimmed copy of the macOS Recovery system on an emulated SD card. On four
+An experiment. It began in QEMU, with a trimmed copy of the macOS Recovery system on an emulated SD card. On four
 cores WindowServer sets up the 800x480 screen, macOS starts its graphical session, and Recovery's startup screen (Boot
 Picker: Options, Shut Down, Restart) is complete about nine minutes into the boot. A click on Options and
 Continue starts the Language Chooser, which is drawn in full about four minutes later. A click on a language selects it,
-though the screen may take several seconds to show it. None of this has run on a real board.
+though the screen may take several seconds to show it. Recovery has not run on a real board.
 
-**The desktop** comes up too, also only in QEMU: the full 27.2.1 system from the IPSW, with most background services off,
+**The desktop** comes up too, in QEMU and on a real board: the full 27.2.1 system from the IPSW, with most background services off,
 logs in by itself on four cores and shows the wallpaper, menu bar and Dock after eight to twelve minutes. Finder windows
 open, and Calculator starts from a click in the Dock and works with the mouse. One core gets there too, in 30 to 40
 minutes. WindowServer hands the pointer to the display driver as a layer of its own; the Pi 3 has no hardware plane for
@@ -185,7 +186,7 @@ diagonal lines and unevenly shaded buttons show in Calculator, and everything is
   through an emulated controller.
 - `patch_devicetree(display=True)` adds a `display-subsystem` node. Without it WindowServer runs with no screen.
 - `malum-kext/usb_dwc2.cpp` is a small polled driver for the Pi 3's USB controller (DWC2), for mice, keyboards and hubs.
-  `malum_pi3=1` starts it too. QEMU's mouse moves the pointer; on a board nothing has been tried. The board's own hub is
+  `malum_pi3=1` starts it too. QEMU's mouse moves the pointer, and so does a wired mouse on a real board. The board's own hub is
   high speed, so slower mice behind it need split transactions, which QEMU never uses: `tests/test_dwc2_host.py` checks
   those against a simulated controller only.
 - `lse_inline.py` replaces the kernel's busiest atomic instructions with exclusive loads and stores, which saves most of
@@ -236,7 +237,8 @@ Results in QEMU 11.1.2 on 27–28 Dec 2026:
 - On 28 Dec, `make smp-check CPUS=4 STRESS_SECONDS=1800` passed 85 rounds in 1,802.83 s with zero
   EL2 faults. One-round checks with `CPUS=1` and `CPUS=2` passed on the same revision. The RAMDisk
   runs had no refetch reports. Use the aged-fetch guest test and a GUI boot to exercise that path.
-- No multicore build has run on a real board, and speed on 1, 2 and 4 cores has not been compared under equal conditions.
+- The four-core desktop card ran on a real board for 22 minutes (see "On a real board"). Two cores have not run on one,
+  and speed on 1, 2 and 4 cores has not been compared under equal conditions.
 
 `make smp-check` runs `tests/guest/smp_guest.c` in a copy of the RAMDisk and reads each CPU's counters (`Pi3Stats` in
 `smp.h`) through QEMU's monitor. A failed run also saves all registers. `make smp-probe CPUS=2` stops at the first
@@ -309,4 +311,15 @@ Block 8192 starts a FAT32 partition of 256 MiB with the firmware, `config.txt` f
 four. Block 532480 starts the desktop image, in a partition of a type that nothing mounts. The console is on the
 screen, and the card is read without DMA. The boot text stops at WindowServer's first frame, a black screen with a
 pointer; EL2 draws its own messages on red after that, a normal shutdown's too. QEMU does what the firmware would do
-with `config.txt`, so the firmware's own part is checked only on a board. No board has started this card yet.
+with `config.txt`, so the firmware's own part is checked only on a board. It has started this card on one core and on four.
+
+### On a real board
+
+A Raspberry Pi 3 Model B (`a02082`, 1 GB) with an 800x480 HDMI screen and a wired USB mouse ran the desktop from this
+card on 28 Dec 2026. `desktop_image/RESULTS.md` has the details, read from videos. With four cores the Dock showed about
+2 min 35 s after the kernel started and the wallpaper after 3 min 25 s. Calculator, Finder, Control Center, Safari's
+start page and Activity Monitor open. It is slow: Calculator took about 90 seconds, and Activity Monitor shows no idle
+time, two thirds of it spent in the system. There is no network. A clean shutdown has not been done on a board.
+
+The Pi's firmware draws a yellow lightning bolt over the picture when its supply voltage is too low, and slows the
+processor meanwhile. Use a 5 V, 2.5 A supply.

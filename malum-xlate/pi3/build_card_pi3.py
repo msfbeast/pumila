@@ -31,7 +31,7 @@ FAT_SECTORS = (256 << 20) // SECTOR
 DISK_LBA = FAT_LBA + FAT_SECTORS
 FAT_TYPE, DATA_TYPE = 0x0C, 0xDA  # FAT32 with block addresses; "non-filesystem data", so that nothing mounts it
 LABEL = "PI3DESKTOP"
-# As in desktop_image/qemu.py, but the card is read without DMA, which no board has tried.
+# As in desktop_image/qemu.py, but the card is read without DMA, which has not been tried on a board.
 BOOT_ARGS = "bs_data_size=128 fips_mode=0x40 malum_pi3=1"
 
 README = """\
@@ -41,7 +41,7 @@ Contains Apple software. Do not share this card or its files.
 
 Needs: Raspberry Pi 3B or 3B+ (1 GB), this card, an HDMI screen (800x480) and a USB mouse.
 
-config.txt starts one core. For four cores, which no board has tried yet: rename config.txt to config1.txt and
+config.txt starts one core. For four cores, which start much sooner: rename config.txt to config1.txt and
 config4.txt to config.txt. To go back, undo that.
 
 What you should see: a blinking green light, white capitals (Malum's own checks), then smaller text from macOS. The

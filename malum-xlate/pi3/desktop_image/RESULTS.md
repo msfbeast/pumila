@@ -1,4 +1,4 @@
-# 12 GiB desktop image: results, 28 Dec 2026 (QEMU raspi3b only; no board, no card writes)
+# 12 GiB desktop image: results, 28 Dec 2026 (QEMU raspi3b)
 
 Image: `build/lite/macos12-c.img`, exactly 12,884,901,888 bytes, for a 16 GB card.
 SHA-256 `deb1ecdde84d5cebdd5fa09201206d35405e1f5b5de0dffdafcd6e5f0c22cc53`.
@@ -26,11 +26,11 @@ Source: the cache-compressed checkpoint, `work.img`. `base.img` is still bit for
 - Still open from before: Utilities icon missing, thin diagonal lines in Calculator, slow (desktop 10 to 20 minutes in QEMU).
 
 ## Not done
-A real Pi 3, and GPU rendering (off). The scripts in this folder are the ones used, tidied up; an image rebuilt with them
+GPU rendering (off). For the real Pi 3 see the end of this file. The scripts in this folder are the ones used, tidied up; an image rebuilt with them
 passed `verify.py`, but only the image above was booted. The lists of removed and compressed files are written to
 `build/lite/work/`.
 
-# Card image: results, 28 Dec 2026 (QEMU only; no card written, no board)
+# Card image: results, 28 Dec 2026 (QEMU)
 
 `build/lite/pi3-desktop-card.img`, 13,157,531,648 bytes, SHA-256
 `9a578ea0a4b0412da0e83e3edfbc619fd51670007a2bd254d0d0ddcc93ef23ca`. It holds `macos12-c.img` unchanged. After the boots
@@ -45,3 +45,29 @@ below only `README.txt` on its FAT32 partition was replaced; the other nine file
 
 Found on the way: with the console on the screen, the boot text kept drawing over the desktop. The display driver now
 turns it off at the first frame.
+
+# Real Raspberry Pi 3: results, 28 Dec 2026
+
+Raspberry Pi 3 Model B (`a02082`, 1 GB), LCDWiki MPI5008 screen at 800x480 over HDMI, wired USB mouse, a 15.6 GB microSD
+card. The card image above was written to the card and read back in full, with the same SHA-256. Everything below was
+read from videos of the screen, so the EL2 counters are not known.
+
+| | One core (`config.txt`) | Four cores (`config4.txt`) |
+|---|---|---|
+| Seen | wallpaper, menu bar, Dock, pointer, Finder window | the same, and the programs below |
+| Dock | reported within 11 minutes of the card leaving the Mac | about 2 min 35 s after the kernel started |
+| Wallpaper | there within 20 minutes of the card leaving the Mac | about 3 min 25 s after the kernel started |
+| Length seen | two clips, 38 s together | 22 minutes, no red text or crash seen |
+
+Times on four cores: the video starts at 13.7 s on the kernel's clock; the Dock is at 2 min 20 s in it and the wallpaper
+at 3 min 12 s. The time the firmware takes before that was not filmed.
+
+- Calculator opened about 90 seconds after the click, and 7 x 4 gave 28. Finder showed the Applications folder. Control
+  Center, the menus, Safari's start page and Activity Monitor opened too. System Settings was in the menu bar, but its
+  window was not seen.
+- Activity Monitor: system 67 %, user 33 %, idle 0 %, 436 threads. Its list of processes stayed empty.
+- The firmware's low-voltage sign showed three times, for one to three seconds each, late in the four-core run. The power
+  supply or its cable is too weak.
+- After the one-core run the power was cut without a shutdown. The boot files were unchanged and the desktop started
+  again.
+- Not tried: a clean shutdown, Calculator on one core, network, and a run longer than 22 minutes.
