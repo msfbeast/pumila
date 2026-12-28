@@ -6,6 +6,7 @@
 #include "vgic_bcm2837.h"
 #include "bcm2837_hw.h"
 #include "sd_disk.h"
+#include "profile.h"
 #include "smp.h"
 
 #define HCR_VM    (1ULL << 0)
@@ -124,6 +125,7 @@ void el2_secondary_main(uint64_t cpu_id) {
         shadow_mmu_init_cpu();
         el2_setup_cpu(cpu_id);
         vgic_init_cpu();
+        profile_init_cpu();
         uint64_t entry = __atomic_load_n(&handoff[cpu_id].entry, __ATOMIC_ACQUIRE);
         if (entry) {
             uart_puts_raw("[PI3-SMP] entering XNU cpu="); uart_hex_raw(cpu_id); uart_puts_raw("\n");
@@ -151,6 +153,10 @@ static uint32_t g_el0_logs[PI3_CPUS];
 static uint32_t g_el0_unhandled[PI3_CPUS];
 
 void el2_handle_irq(TrapFrame *tf) {
+    profile_irq(tf->elr, tf->spsr);
+#ifdef PI3_PROFILE
+    const uint64_t since = bcm_ticks();
+#endif
     if ((tf->spsr & 15u) == 0) ++pi3_stats.cpu[cpu_index()].user_irqs;
     static int logged;
     if (cpu_index() == 0 && !logged) {
@@ -158,6 +164,9 @@ void el2_handle_irq(TrapFrame *tf) {
         uart_puts_raw("[PI3-IRQ] first virtual timer IRQ delivered via vGICv2\n");
     }
     vgic_handle_phys_irq();
+#ifdef PI3_PROFILE
+    profile_ran(69, since);
+#endif
 }
 
 void el2_handle_unhandled(TrapFrame *tf) {
@@ -172,7 +181,7 @@ void el2_handle_unhandled(TrapFrame *tf) {
     for (;;) __asm__ volatile("wfe");
 }
 
-void el2_handle_sync(TrapFrame *tf) {
+static void handle_sync(TrapFrame *tf) {
     uint64_t esr = 0, far = 0, hpfar = 0;
     __asm__ volatile("mrs %0, esr_el2" : "=r"(esr));
     __asm__ volatile("mrs %0, far_el2" : "=r"(far));
@@ -326,6 +335,32 @@ void el2_handle_sync(TrapFrame *tf) {
     for (;;) __asm__ volatile("wfe");
 }
 
+#ifdef PI3_PROFILE
+/* For the profiler: the exception class, or a number from 64 for the ones worth telling apart. */
+static unsigned sync_kind(const TrapFrame *tf) {
+    uint64_t esr, hpfar;
+    __asm__ volatile("mrs %0, esr_el2\nmrs %1, hpfar_el2" : "=r"(esr), "=r"(hpfar));
+    const unsigned ec = (unsigned)(esr >> 26) & 0x3fu;
+    if (ec == 0x24u && (hpfar >> 4 << 12) >= PI3_ARM_IO_BASE) return 64; /* a device, the interrupt controller */
+    if (ec == 0x16u && tf->x[0] == PI3_CALL_DISK_READ) return 65;
+    if (ec == 0x16u && tf->x[0] == PI3_CALL_DISK_WRITE) return 66;
+    if (ec == 0x16u && tf->x[0] == 0x77770010ULL) return 67; /* an atomic on a page table */
+    if (ec == 0x18u && (esr >> 20 & 3u) == 1u) return 68;    /* TLB maintenance: op0 is 1 */
+    return ec;
+}
+#endif
+
+void el2_handle_sync(TrapFrame *tf) {
+#ifdef PI3_PROFILE
+    const uint64_t since = bcm_ticks();
+    const unsigned kind = sync_kind(tf);
+    handle_sync(tf);
+    profile_ran(kind, since);
+#else
+    handle_sync(tf);
+#endif
+}
+
 void el2_main(void) {
     bcm_uart_init();
     bcm_screen_init();
@@ -359,6 +394,8 @@ void el2_main(void) {
     sd_disk_map();
     bcm_check_payload();
     vgic_init();
+    profile_init();
+    profile_init_cpu();
     el2_setup_cpu(0);
     uart_puts_raw("[PI3-M27-EL2] Shadow MMU + coherent EL2 MMU active; entering vma2 EL1 @ ");
     uart_hex_raw(PI3_KC_ENTRY_PA);

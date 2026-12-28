@@ -17,4 +17,11 @@ int sd_disk_fault(uint64_t ipa, uint64_t esr); /* returns 1 if handled */
 #define PI3_CALL_DISK_WRITE 0x8300ff22ULL
 int sd_disk_call(uint64_t id, uint64_t x[4]); /* returns 1 if it was one of these */
 
+#ifdef PI3_PROFILE /* the whole card, for profile.c; hold the lock, except before other CPUs run */
+int sd_card_try_lock(void);
+void sd_card_unlock(void);
+int sd_card_read(uint32_t lba, uint32_t *to, uint32_t blocks);
+int sd_card_write(uint32_t lba, uint32_t *from, uint32_t blocks);
+#endif
+
 #endif

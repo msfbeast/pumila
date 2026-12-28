@@ -264,10 +264,11 @@ def run_card(args: argparse.Namespace) -> None:
     finally:
         image.detach()
         at.rmdir()
-    config = (files / ("config4.txt" if args.four else "config.txt")).read_text()
+    config = (files / (args.config or ("config4.txt" if args.four else "config.txt"))).read_text()
     kernel = re.search(r"^kernel=(\S+)$", config, re.M)[1]
     payload, address = re.search(r"^initramfs (\S+) (0x[0-9a-f]+)$", config, re.M).groups()
-    shutil.copyfile(args.card.with_suffix(f".symbols{4 if args.four else 1}.json"), folder / "el2_symbols.json")
+    symbols = args.symbols or args.card.with_suffix(f".symbols{4 if args.four else 1}.json")
+    shutil.copyfile(symbols, folder / "el2_symbols.json")
     qemu = ["-global", "cortex-a53-arm-cpu.cntfrq=19200000", "-kernel", str(files / kernel)]
     run(
         args.name, qemu + loader(files / payload, int(address, 16)), clone(args.card, folder, args.keep), args.seconds
@@ -313,6 +314,8 @@ def main() -> None:
     card.add_argument("name")
     card.add_argument("card", type=Path)
     card.add_argument("--four", action="store_true", help="config4.txt in place of config.txt")
+    card.add_argument("--config", help="another configuration on the card")
+    card.add_argument("--symbols", type=Path, help="el2_symbols.json of the EL2 that it names")
     for p in (image, card):
         p.add_argument("--seconds", type=float, default=10800)
         p.add_argument("--keep", action="store_true", help="go on with the copy of an earlier run")

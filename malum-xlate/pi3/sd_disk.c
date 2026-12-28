@@ -229,6 +229,13 @@ static int try_write(uint32_t lba, uint32_t *from, uint32_t blocks) {
 
 static unsigned disk_lock; /* one CPU at a time uses the controller */
 
+#ifdef PI3_PROFILE
+int sd_card_try_lock(void) { return !__atomic_exchange_n(&disk_lock, 1, __ATOMIC_ACQUIRE); }
+void sd_card_unlock(void) { __atomic_store_n(&disk_lock, 0, __ATOMIC_RELEASE); }
+int sd_card_read(uint32_t lba, uint32_t *to, uint32_t blocks) { return try_read(lba, to, blocks); }
+int sd_card_write(uint32_t lba, uint32_t *from, uint32_t blocks) { return try_write(lba, from, blocks); }
+#endif
+
 #ifdef PI3_DISK_CALLS
 /* ---- Calls from the disk driver in macOS (malum-kext/pi3_disk.cpp) ---- */
 
