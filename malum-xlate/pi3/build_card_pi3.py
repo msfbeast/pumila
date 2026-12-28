@@ -31,6 +31,7 @@ FAT_SECTORS = (256 << 20) // SECTOR
 DISK_LBA = FAT_LBA + FAT_SECTORS
 FAT_TYPE, DATA_TYPE = 0x0C, 0xDA  # FAT32 with block addresses; "non-filesystem data", so that nothing mounts it
 LABEL = "PI3DESKTOP"
+LIB_ATOMICS_PA = 0x07E90000  # lib_atomics.h
 # As in desktop_image/qemu.py, but the card is read without DMA, which has not been tried on a board.
 BOOT_ARGS = "bs_data_size=128 fips_mode=0x40 malum_pi3=1"
 
@@ -65,7 +66,16 @@ def mbr(disk_sectors: int, signature: bytes) -> bytes:
     return bytes(table)
 
 
-def boot_files(work: Path, out: Path, kc: Path, cpus: int, disk_bytes: int, root_volume: str, serial: bool) -> dict:
+def boot_files(
+    work: Path,
+    out: Path,
+    kc: Path,
+    cpus: int,
+    disk_bytes: int,
+    root_volume: str,
+    serial: bool,
+    libraries: Path | None = None,
+) -> dict:
     """EL2 and what it starts, under names of their own for each number of cores."""
     suffix = "" if cpus == 1 else str(cpus)
     kernel, payload = f"kernel8{suffix}.img", f"malum{suffix}.img"
@@ -81,7 +91,8 @@ def boot_files(work: Path, out: Path, kc: Path, cpus: int, disk_bytes: int, root
             ("kernel", base.KC_PA, kc),
             ("device tree", base.DT_PA, dt),
             ("boot args", base.BA_PA, ba),
-        ],
+        ]
+        + ([("library detours", LIB_ATOMICS_PA, libraries)] if libraries else []),
     )
     (work / "sd_manifest.h").write_text(
         sd.manifest_header(manifest).replace(sd.PAYLOAD, payload) + "#define PI3_SD_SCREEN 1\n"
@@ -153,6 +164,9 @@ def main() -> None:
     ap.add_argument("--trustcache", type=Path, required=True)
     ap.add_argument("--root-volume", type=Path, required=True, help="file with the System volume's UUID")
     ap.add_argument("--firmware", type=Path, default=sd.FIRMWARE_DIR)
+    ap.add_argument(
+        "--library-atomics", type=Path, help="table of lib_atomics.py, for kernels built with that option"
+    )
     ap.add_argument("--serial", action="store_true", help="macOS's console on serial, not on the screen (for tests)")
     args = ap.parse_args()
     if args.out.exists():
@@ -167,7 +181,9 @@ def main() -> None:
         work, files = Path(td), Path(td, "files")
         files.mkdir()
         for cpus, kc in ((1, args.kc), (4, args.kc4)):
-            boot_files(work / f"cpus{cpus}", files, kc, cpus, disk_bytes, root_volume, args.serial)
+            boot_files(
+                work / f"cpus{cpus}", files, kc, cpus, disk_bytes, root_volume, args.serial, args.library_atomics
+            )
             shutil.copyfile(work / f"cpus{cpus}/el2_symbols.json", args.out.with_suffix(f".symbols{cpus}.json"))
         (files / "README.txt").write_text(README)
         if missing := sd.copy_firmware(args.firmware, files):

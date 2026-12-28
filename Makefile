@@ -33,6 +33,7 @@ test:
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_card.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_disk.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_profile.py -v
+	$(PYTHON) -m unittest discover -s tests -p test_pi3_lib_atomics.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_smp.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_lse_inline.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_display.py -v

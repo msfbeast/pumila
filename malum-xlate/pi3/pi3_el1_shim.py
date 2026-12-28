@@ -105,7 +105,8 @@ def scan_armv8_0_only(blob: bytes, base_va: int, name: str) -> None:
         raise RuntimeError(f"{name} contains non-ARMv8.0 instructions: {preview}")
 
 
-def compile_pi3_shim(work: Path, defsyms: dict[str, int], *, smp: bool = False) -> tuple[bytes, dict[str, int]]:
+def compile_pi3_shim(work: Path, defsyms: dict[str, int], *, smp: bool = False,
+                     libraries: bool = False) -> tuple[bytes, dict[str, int]]:
     work.mkdir(parents=True, exist_ok=True)
     script = f"""
 ENTRY(malum_arm64e_el1_shim)
@@ -118,7 +119,7 @@ SECTIONS {{
     sources = [XLATE_DIR / "malum_el1_shim.c", XLATE_DIR / "fcma_fp.S", XLATE_DIR / "lse2_ops.S"]
     if not clang_tools.enabled():
         raise RuntimeError("Pi 3 build currently expects clang_tools (MALUM_TOOLS=clang)")
-    flags = PI3_SHIM_CFLAGS + (["-DMALUM_PI3_SMP"] if smp else [])
+    flags = PI3_SHIM_CFLAGS + (["-DMALUM_PI3_SMP"] if smp else []) + (["-DPI3_LIB_ATOMICS"] if libraries else [])
     linked = clang_tools.build(work / "shim_pi3", sources, flags, script, defsyms)
     shim = clang_tools.text_only(linked, "EL1 shim (Pi 3)")
     syms = linked.symbols
@@ -203,8 +204,8 @@ ASSERT(SIZEOF(.extra) == 0, "lse_el1 must be pure .text/.rodata")
     return code, linked.symbols
 
 
-def compile_pi3_simd(work: Path) -> tuple[bytes, dict[str, int]]:
-    """simd_ext.c, which the EL0 shim calls for DotProd, RDM and FP16 instructions, and lse_fast.S."""
+def compile_pi3_simd(work: Path, *, libraries: bool = False) -> tuple[bytes, dict[str, int]]:
+    """simd_ext.c, which the EL0 shim calls for DotProd, RDM and FP16 instructions, lse_fast.S, and lib_atomics.c."""
     script = f"""
 MEMORY {{ simd (rx) : ORIGIN = {PI3_SIMD_VA:#x}, LENGTH = {PI3_SIMD_SLOT:#x} }}
 SECTIONS {{
@@ -214,7 +215,9 @@ SECTIONS {{
 }}
 ASSERT(SIZEOF(.extra) == 0, "simd_ext must be pure .text/.rodata")
 """
-    linked = clang_tools.build(work / "simd_ext_pi3", [PI3_DIR / "simd_ext.c", PI3_DIR / "lse_fast.S"], PI3_LSE_CFLAGS, script,
+    sources = [PI3_DIR / "simd_ext.c", PI3_DIR / "lse_fast.S"] + ([PI3_DIR / "lib_atomics.c"] if libraries else [])
+    flags = PI3_LSE_CFLAGS + (["-DPI3_LIB_ATOMICS"] if libraries else [])
+    linked = clang_tools.build(work / "simd_ext_pi3", sources, flags, script,
                                defsyms={name: inj.FLAGM_DEFSYMS[name] for name in LSE_FAST_SYMS})
     code = clang_tools.text_only(linked, "simd_ext")
     if not code or len(code) > PI3_SIMD_SLOT:
@@ -294,13 +297,16 @@ def main() -> None:
     ap.add_argument("--work-dir", type=Path, default=work_default)
     ap.add_argument("--reinject", action="store_true")
     ap.add_argument("--smp", action="store_true", help="require naturally aligned guest atomics")
+    ap.add_argument("--library-atomics", action="store_true", help="use the table of lib_atomics.py, if it is loaded")
     args = ap.parse_args()
 
     lse_code, lse_syms = compile_pi3_lse_el1(args.work_dir)
     # The EL0 shim has no room for the cryptography core; it calls the one in the EL1 handler's slot.
-    simd_code, simd_syms = compile_pi3_simd(args.work_dir)
-    shim, syms = compile_pi3_shim(args.work_dir, {"pi3_crypto_exec": lse_syms["pi3_crypto_exec"],
-                                                  "pi3_simd_exec": simd_syms["pi3_simd_exec"]}, smp=args.smp)
+    simd_code, simd_syms = compile_pi3_simd(args.work_dir, libraries=args.library_atomics)
+    calls = {"pi3_crypto_exec": lse_syms["pi3_crypto_exec"], "pi3_simd_exec": simd_syms["pi3_simd_exec"]}
+    if args.library_atomics:
+        calls["pi3_lib_atomics"] = simd_syms["pi3_lib_atomics"]
+    shim, syms = compile_pi3_shim(args.work_dir, calls, smp=args.smp, libraries=args.library_atomics)
     cache_code, cache_syms = link_pi3_slot(args.work_dir, "a76_cache", inj.CACHE_VA, inj.CACHE_SLOT, inj.CACHE_DEFSYMS)
     flagm_defs = {**inj.FLAGM_DEFSYMS, "flagm_fp_regs": syms["flagm_fp_regs"], "pi3_lse_fast": simd_syms["pi3_lse_fast"]}
     flagm_code, flagm_syms = link_pi3_slot(args.work_dir, "flagm_fast", inj.FLAGM_FAST_VA, inj.FLAGM_FAST_SLOT, flagm_defs)

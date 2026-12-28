@@ -102,6 +102,12 @@ pi3_lse_fast:
     cmp     w5, w6
     b.ne    .Lno                            // LDADD, LDCLR, LDEOR, LDSET, LDSMAX, LDSMIN, LDUMAX, LDUMIN
 1:
+#ifdef PI3_LIB_ATOMICS
+    // Now and then the slow way, where lib_atomics.c may put a branch in this one's place: a busy one is soon there.
+    mrs     x5, cntvct_el0
+    tst     x5, #31
+    b.eq    .Lno
+#endif
     ubfx    w5, w2, #5, #5
     READ_X  x3, w5, mrs x3, sp_el0
     lsr     w5, w2, #30

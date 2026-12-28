@@ -17,6 +17,7 @@
 #include "pi3/crypto_common.h"
 #define MALUM_PI3_SIMD_EL0
 #include "pi3/simd_ext.h"
+#include "pi3/lib_atomics.h"
 #include "pi3/lse_common.h"
 #endif
 
@@ -351,6 +352,12 @@ static int shim_translate(arm_saved_state64_t *ss, uint64_t pc, struct shim_note
     }
 
     uint32_t w = *(volatile uint32_t *)kva;
+#ifdef PI3_LIB_ATOMICS
+    if (pi3_lib_atomics((LibAtomics *)call_phystokv(PI3_LIB_ATOMICS_PA), pc, kva, w)) {
+        note->disp = CENSUS_WORD_REWRITE;
+        return 0;
+    }
+#endif
     uint32_t repl = 0;
     note->insn = w;
 

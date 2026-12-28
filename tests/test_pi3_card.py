@@ -67,6 +67,13 @@ class TestCard(unittest.TestCase):
             self.assertEqual(card.digest_of(out, 2, (5 << 20) + 3), digest)
 
 
+    def test_library_table(self):
+        header = (PI3 / "lib_atomics.h").read_text()
+        self.assertIn(f"#define PI3_LIB_ATOMICS_PA {card.LIB_ATOMICS_PA:#010x}ULL", header)
+        self.assertGreaterEqual(card.LIB_ATOMICS_PA, card.base.BA_PA + 0x1000)
+        self.assertLess(card.LIB_ATOMICS_PA + (1 << 20), card.base.RD_PA)  # below topOfKernelData
+
+
 class TestRules(unittest.TestCase):
     def test_wallpaper_needs_these(self):
         for path in ("CoreServices/RawCamera.bundle/Contents/MacOS/RawCamera", "Video/Plug-Ins/a.bundle/a",
