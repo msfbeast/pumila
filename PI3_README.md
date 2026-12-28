@@ -156,8 +156,15 @@ An experiment that has only run in QEMU, with a trimmed copy of the macOS Recove
 cores WindowServer sets up the 800x480 screen, macOS starts its graphical session, and Recovery's startup screen (Boot
 Picker: Options, Shut Down, Restart) is complete about nine minutes into the boot. A click on Options and
 Continue starts the Language Chooser, which is drawn in full about four minutes later. A click on a language selects it,
-though the screen may take several seconds to show it. There is no login window or desktop, and none of this has run on a
-real board.
+though the screen may take several seconds to show it. None of this has run on a real board.
+
+**The desktop** comes up too, also only in QEMU: the full 27.2.1 system from the IPSW, with most background services off,
+logs in by itself on four cores and shows the wallpaper, menu bar and Dock after eight to twelve minutes. Finder windows
+open, and Calculator starts from a click in the Dock and works with the mouse. One core gets there too, in 30 to 40
+minutes. WindowServer hands the pointer to the display driver as a layer of its own; the Pi 3 has no hardware plane for
+it here, so the driver draws it over the finished frame (`cursor::Painter` in `malum-kext/display_scanout.hpp`). The
+image is built by scripts that are not part of the repository yet. Known faults: the Utilities folder has no icon, thin
+diagonal lines and unevenly shaded buttons show in Calculator, and everything is slow.
 
 - `make gui` adds the display driver from `malum-kext/` to the kernel; `malum_pi3=1` starts it. It copies each frame
   WindowServer submits to the firmware's framebuffer, converting from 16-bit floats, and never touches Pi 5 hardware.
@@ -171,6 +178,11 @@ real board.
   rounding to 8 bits. The outline's three steps (`cpu/brim.h`) pass over eight pixels at a time where no edge is near,
   which makes them about ten times cheaper for an 800x540 window. For one Language Chooser frame this leaves about a
   sixteenth of the drawing, not counting its blur, as counted on a Mac.
+- Liquid Glass (Dock, sidebar, toolbar buttons) has its own CPU versions: `cpu/pyramid.h` captures what is behind a panel
+  and makes blurred, ever smaller copies, `cpu/glass.h` bends and colours them, and `cpu/supercircle.h` has the shapes.
+  `tests/cpu_glass.c` checks them against numbers from Apple's own shaders.
+- `malum-kext/pi3_disk.cpp` is a disk driver that asks EL2 for whole transfers, so a system on the SD card need not go
+  through an emulated controller.
 - `patch_devicetree(display=True)` adds a `display-subsystem` node. Without it WindowServer runs with no screen.
 - `malum-kext/usb_dwc2.cpp` is a small polled driver for the Pi 3's USB controller (DWC2), for mice, keyboards and hubs.
   `malum_pi3=1` starts it too. QEMU's mouse moves the pointer; on a board nothing has been tried. The board's own hub is

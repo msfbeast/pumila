@@ -300,6 +300,56 @@ struct Snapshot {
     }
 };
 
+// Draws the pointer into a framebuffer that nothing composes for us, and keeps the pixels under it, so that it can move
+// without a new desktop picture.
+struct Painter {
+    static constexpr unsigned side = 192u; // a larger pointer is cut off
+    static constexpr unsigned bytes = side * side * sizeof(uint32_t);
+
+    uint32_t *under{};
+    uint32_t left{}, top{}, width{}, height{}; // where the pointer is now; no width: nowhere
+
+    // Puts the old pixels back; 'draw' comes next.
+    void lift(const scanout::Canvas &target) noexcept {
+        for (unsigned y = 0u; y < height; ++y) {
+            auto *row = reinterpret_cast<uint32_t *>(target.row(top + y)) + left;
+            for (unsigned x = 0u; x < width; ++x)
+                row[x] = under[y * side + x];
+        }
+    }
+
+    // The canvas has new pixels everywhere, or 'lift' was called.
+    void draw(const scanout::Canvas &target, const Snapshot &image) noexcept {
+        width = height = 0u;
+        const auto &r = image.rect;
+        if (!under || !image.pixels || r.width <= 0 || r.height <= 0 || image.width <= 0 || image.height <= 0) return;
+        const int64_t x0 = r.x < 0 ? 0 : r.x, y0 = r.y < 0 ? 0 : r.y;
+        int64_t x1 = int64_t(r.x) + r.width, y1 = int64_t(r.y) + r.height;
+        x1 = x1 > target.width ? target.width : x1;
+        y1 = y1 > target.height ? target.height : y1;
+        if (x0 >= x1 || y0 >= y1) return;
+        left = static_cast<uint32_t>(x0);
+        top = static_cast<uint32_t>(y0);
+        width = x1 - x0 > side ? side : static_cast<uint32_t>(x1 - x0);
+        height = y1 - y0 > side ? side : static_cast<uint32_t>(y1 - y0);
+        for (unsigned y = 0u; y < height; ++y) {
+            auto *row = reinterpret_cast<uint32_t *>(target.row(top + y)) + left;
+            const auto line = static_cast<uint32_t>((y0 - r.y + y) * image.height / r.height);
+            for (unsigned x = 0u; x < width; ++x) {
+                const uint32_t old = under[y * side + x] = row[x];
+                const auto column = static_cast<uint32_t>((x0 - r.x + x) * image.width / r.width);
+                const uint32_t pixel = image.pixels[line * source_side + column], rest = 255u - (pixel >> 24);
+                if (rest == 255u) continue;
+                const uint32_t add = premultiply(pixel);
+                const auto mix = [=](unsigned shift) {
+                    return (((old >> shift) & 255u) * rest + 127u) / 255u + ((add >> shift) & 255u);
+                };
+                row[x] = 0xff000000u | mix(16) << 16 | mix(8) << 8 | mix(0);
+            }
+        }
+    }
+};
+
 struct Span {
     unsigned offset;
     hvs::Axis axis;

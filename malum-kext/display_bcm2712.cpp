@@ -120,6 +120,7 @@ struct DisplayState {
     platform::UncachedDmaRegion cursor_memory{};
     cursor::Storage cursor_storage{};
     cursor::Snapshot pointer{};
+    cursor::Painter painter{}; // the pointer, drawn by the CPU (g_cpu_scanout)
     void *mfb_instance = nullptr;
     uint32_t mfb_display_id = 1u;
     platform::UncachedDmaRegion scan1{};
@@ -1523,9 +1524,11 @@ IOSurfaceRoot *get_surface_root() noexcept {
  * lists are emptied as well. (The mode setting turns on the HVS background fill that an empty list needs.) */
 bool set_display_blank(DisplayState &d, bool blank) noexcept {
     if (g_cpu_scanout) { // black pixels; the next frame draws over them
-        if (!blank || !d.fb_lock) return true;
+        if (!d.fb_lock) return true;
         kpi_IOLockLock(d.fb_lock);
-        if (d.fb_pixels) {
+        d.blanked = blank;
+        if (blank && d.fb_pixels) {
+            d.painter.width = d.painter.height = 0u;
             mem_zero(d.fb_pixels, d.fb_frame_bytes);
             cpu_cache_clean_inv(d.fb_pixels, d.fb_frame_bytes);
         }
@@ -1628,6 +1631,24 @@ static bool paint_surface(IOSurfaceRoot *root, task_t owner, scanout::Canvas tar
     return accepted;
 }
 
+__attribute__((noinline)) static void clean_pointer(const DisplayState &d) noexcept {
+    const auto &p = d.painter;
+    for (uint32_t y = 0u; y < p.height; ++y)
+        cpu_cache_clean_inv(d.fb_pixels + uint64_t(p.top + y) * d.fb.stride + p.left * 4u, p.width * 4u);
+}
+
+// Without a display controller that lays the pointer over the desktop. fb_lock held; fresh: the whole picture is new.
+__attribute__((noinline)) static void show_pointer(DisplayState &d, bool fresh) noexcept {
+    if (!g_cpu_scanout || !d.fb_pixels || !d.painter.under || d.blanked) return;
+    const scanout::Canvas target{d.fb_pixels, d.fb.width, d.fb.height, d.fb.stride};
+    if (!fresh) {
+        d.painter.lift(target);
+        clean_pointer(d);
+    }
+    d.painter.draw(target, d.pointer);
+    clean_pointer(d);
+}
+
 // A cursor swap can arrive without a desktop swap. Consume its pixels while
 // the submitting task still owns the surface, even if it reused the same ID.
 __attribute__((noinline)) static void submit_cursor(MfbUcState &client,
@@ -1649,11 +1670,14 @@ __attribute__((noinline)) static void submit_cursor(MfbUcState &client,
     kpi_IOLockLock(d.fb_lock);
     if (visible && d.pointer.pixels) {
         const auto change = d.pointer.refresh(update, image);
-        if (change != cursor::Snapshot::unchanged)
+        if (change != cursor::Snapshot::unchanged) {
             commit_planes_locked(d, change == cursor::Snapshot::bitmap);
+            show_pointer(d, false);
+        }
     } else if (d.pointer.rect.width) {
         d.pointer.rect = {};
         commit_planes_locked(d);
+        show_pointer(d, false);
     }
     kpi_IOLockUnlock(d.fb_lock);
     if (map) kpi_OSObject_release(reinterpret_cast<const OSObject *>(map));
@@ -1712,7 +1736,10 @@ static void present_cpu(MfbUcState *st, uint32_t sid) noexcept {
                 : format == v3d::kScanoutBgra &&
                       target.draw(image, {0, 0, static_cast<int32_t>(w), static_cast<int32_t>(h)},
                                   {0, 0, static_cast<int32_t>(d.fb.width), static_cast<int32_t>(d.fb.height)}, true);
-        if (ok) cpu_cache_clean_inv(d.fb_pixels, d.fb_frame_bytes);
+        if (ok) {
+            show_pointer(d, true);
+            cpu_cache_clean_inv(d.fb_pixels, d.fb_frame_bytes);
+        }
         if (d.vsync_flips++ < 4u)
             klog("[malum:display] CPU frame %llu: surface %u %ux%u format=0x%x %s\n",
                  static_cast<unsigned long long>(d.vsync_flips), sid, w, h, format, ok ? "shown" : "refused");
@@ -2725,6 +2752,12 @@ bool register_framebuffer_display() noexcept {
     g_primary.fb_is_firmware = true;
     g_primary.fixed_timing = true; // no mode setting
     g_primary.digital_out_state = 1u;
+    // For show_pointer(). Without them there is a desktop, but no pointer.
+    if (!g_primary.painter.under) {
+        g_primary.painter.under = static_cast<uint32_t *>(kpi_IOMallocData(cursor::Painter::bytes));
+        g_primary.pointer.pixels = static_cast<uint32_t *>(kpi_IOMallocData(cursor::source_bytes));
+        if (g_primary.pointer.pixels) mem_zero(g_primary.pointer.pixels, cursor::source_bytes);
+    }
     IOService *prov = create_provider(resources, vid);
     if (!prov) return false;
     register_mobile_framebuffer(prov);

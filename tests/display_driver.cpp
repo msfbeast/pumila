@@ -252,6 +252,52 @@ void test_hotplug_modes_and_notify() {
     CHECK(seen == 0u);
 }
 
+// The pointer drawn by the CPU: it covers what it should, and moving it leaves no trace.
+void test_painted_pointer() {
+    constexpr uint32_t w = 300u, h = 200u, pitch = w * 4u + 32u;
+    std::vector<uint32_t> screen(pitch / 4u * h), before;
+    for (size_t i = 0; i < screen.size(); ++i)
+        screen[i] = 0xff000000u | static_cast<uint32_t>(i * 2654435761u >> 8);
+    before = screen;
+    const scanout::Canvas target{reinterpret_cast<uint8_t *>(screen.data()), w, h, pitch};
+    std::vector<uint32_t> bitmap(cursor::source_side * cursor::source_side, 0u), under(cursor::Painter::bytes / 4u);
+    for (int y = 0; y < 16; ++y)
+        for (int x = 0; x <= y; ++x)
+            bitmap[y * cursor::source_side + x] = x == y ? 0x80ffffffu : 0xff102030u;
+    cursor::Snapshot image{bitmap.data(), {}, 16, 16};
+    cursor::Painter painter{};
+    painter.draw(target, image);
+    CHECK(painter.width == 0u && screen == before); // no memory: nothing happens
+    painter.under = under.data();
+    const scanout::Rect places[] = {{40, 50, 16, 16},   {-7, -9, 16, 16},      {292, 193, 32, 32},   {300, 10, 16, 16},
+                                    {-16, 0, 16, 16},   {10, 10, 512, 512},    {5, 7, 32, 32},       {-500, -500, 512, 512},
+                                    {0, 0, 0, 0},       {2147483000, 0, 512, 16}, {-2147483647, 5, 16, 16}};
+    for (const auto &r : places) {
+        image.rect = r;
+        painter.draw(target, image);
+        for (uint32_t y = 0; y < h; ++y)
+            for (uint32_t x = 0; x < pitch / 4u; ++x) {
+                const uint32_t old = before[y * (pitch / 4u) + x], now = screen[y * (pitch / 4u) + x];
+                const int64_t dx = int64_t(x) - r.x, dy = int64_t(y) - r.y;
+                const bool inside = x < w && dx >= 0 && dy >= 0 && dx < r.width && dy < r.height &&
+                                    x < painter.left + painter.width && y < painter.top + painter.height;
+                const int64_t sx = inside ? dx * 16 / r.width : 0, sy = inside ? dy * 16 / r.height : 0;
+                if (!inside || sx > sy) {
+                    CHECK(now == old);
+                } else if (sx < sy) {
+                    CHECK(now == 0xff102030u);
+                } else {
+                    for (unsigned k = 0; k < 24u; k += 8u) { // half white
+                        const int want = (int(old >> k & 255u) * 127 + 255 * 128) / 255;
+                        CHECK(std::abs(int(now >> k & 255u) - want) <= 1);
+                    }
+                }
+            }
+        painter.lift(target);
+        CHECK(screen == before);
+    }
+}
+
 void test_scanout_and_cursor() {
     // channel / over premultiplied alpha
     CHECK(scanout::over(0x00000000u, 0xff112233u) == 0xff112233u);
@@ -553,6 +599,8 @@ int main(int argc, char **argv) {
         test_hotplug_modes_and_notify();
     } else if (std::strcmp(c, "scanout_and_cursor") == 0) {
         test_scanout_and_cursor();
+    } else if (std::strcmp(c, "painted_pointer") == 0) {
+        test_painted_pointer();
     } else if (std::strcmp(c, "half_float_frames") == 0) {
         test_half_float_frames();
     } else if (std::strcmp(c, "scanout_front_plane") == 0) {
