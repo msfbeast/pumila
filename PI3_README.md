@@ -293,3 +293,20 @@ python3 malum-xlate/pi3/desktop_image/verify.py build/lite/macos12.img    # agai
 that were already off). `trim.py` removes it from a clone and compresses what stays, and `shrink.py` resizes the
 container and writes a new 12 GiB disk around it. `qemu.py` boots an image and drives it; `RESULTS.md` there has the
 checks of 28 Dec 2026. The wallpaper needs `RawCamera.bundle` and `Library/Video`, so those stay.
+
+### A card for the desktop
+
+`build_card_pi3.py` puts the boot files and the desktop image into one file of 13.2 GB for a 16 GB card. It refuses an
+output that exists, devices included, so it cannot write a card:
+
+```sh
+python3 malum-xlate/pi3/build_card_pi3.py build/lite/macos12.img build/lite/card.img --kc ONE_CORE_KERNEL \
+    --kc4 FOUR_CORE_KERNEL --trustcache FILE --root-volume FILE_WITH_UUID
+python3 malum-xlate/pi3/desktop_image/qemu.py card test build/lite/card.img [--four]
+```
+
+Block 8192 starts a FAT32 partition of 256 MiB with the firmware, `config.txt` for one core and `config4.txt` for
+four. Block 532480 starts the desktop image, in a partition of a type that nothing mounts. The console is on the
+screen, and the card is read without DMA. The boot text stops at WindowServer's first frame, a black screen with a
+pointer; EL2 draws its own messages on red after that, a normal shutdown's too. QEMU does what the firmware would do
+with `config.txt`, so the firmware's own part is checked only on a board. No board has started this card yet.

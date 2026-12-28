@@ -1,0 +1,83 @@
+"""The Raspberry Pi 3 desktop card: its partition table and boot files, and what the 12 GiB image leaves out."""
+import io
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+PI3 = Path(__file__).resolve().parents[1] / "malum-xlate/pi3"
+sys.path[:0] = [str(PI3), str(PI3.parent), str(PI3 / "desktop_image")]
+
+import build_card_pi3 as card  # noqa: E402
+import rules  # noqa: E402
+
+SECTORS = (12 << 30) // 512
+
+
+def partitions(table):
+    rows = [struct.unpack_from("<B3sB3sII", table, 446 + 16 * i) for i in range(4)]
+    return [(kind, first, count) for _, _, kind, _, first, count in rows if kind]
+
+
+class TestCard(unittest.TestCase):
+    def test_partitions(self):
+        table = card.mbr(SECTORS, b"abcd")
+        self.assertEqual((len(table), table[440:444], table[510:]), (512, b"abcd", b"\x55\xaa"))
+        fat, disk = partitions(table)
+        self.assertEqual(fat, (0x0C, 8192, 524288))
+        self.assertEqual(disk, (0xDA, fat[1] + fat[2], SECTORS))
+        self.assertEqual(disk[1], card.DISK_LBA)
+        self.assertEqual(len(partitions(card.mbr(0, b"abcd"))), 1)
+        self.assertLess((disk[1] + disk[2]) * 512, 15_000_000_000)  # a card sold as 16 GB
+
+    def test_boot_files(self):
+        flags = {}
+
+        def build(work, name, extra):
+            flags[name] = extra
+            (work / name).write_bytes(b"EL2")
+
+        with tempfile.TemporaryDirectory() as td, patch.object(card.base, "build_el2", build), \
+                patch.object(card.base, "patch_devicetree", lambda *a, **k: b"tree"), \
+                patch.object(card.base, "build_trustcache", lambda work: Path(td, "kc")):
+            out = Path(td, "files")
+            out.mkdir()
+            Path(td, "kc").write_bytes(b"kernel")
+            for cpus in (1, 4):
+                card.boot_files(Path(td, f"w{cpus}"), out, Path(td, "kc"), cpus, SECTORS * 512, "uuid", False)
+            for suffix, kernel, payload, cpus in (("", "kernel8.img", "malum.img", 1), ("4", "kernel84.img", "malum4.img", 4)):
+                config = (out / f"config{suffix}.txt").read_text().splitlines()
+                self.assertIn(f"kernel={kernel}", config)
+                self.assertIn(f"initramfs {payload} 0x02f04000", config)
+                self.assertTrue((out / kernel).exists() and (out / payload).exists())
+                self.assertIn(f"-DPI3_CPUS={cpus}", flags[kernel])
+                self.assertIn(f"-DPI3_DISK_LBA={card.DISK_LBA}ULL", flags[kernel])
+                self.assertNotIn("-DPI3_DISK_DMA", flags[kernel])
+                self.assertIn(b"cpus=%d " % cpus, (out / payload).read_bytes())
+
+    def test_copy(self):
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td, "s")
+            source.write_bytes(b"x" * 512 + bytes(5 << 20) + b"end")
+            out = io.BytesIO(b"\xff" * 512)
+            digest = card.copy_into(out, source, 2, 512)
+            self.assertEqual(out.getvalue()[:512], b"\xff" * 512)
+            self.assertEqual(card.digest_of(out, 2, (5 << 20) + 3), digest)
+
+
+class TestRules(unittest.TestCase):
+    def test_wallpaper_needs_these(self):
+        for path in ("CoreServices/RawCamera.bundle/Contents/MacOS/RawCamera", "Video/Plug-Ins/a.bundle/a",
+                     "Wallpapers/.default/DefaultAerial.heic"):
+            self.assertIsNone(rules.drop("System", "System/Library/" + path, 10**8), path)
+
+    def test_drops(self):
+        self.assertEqual(rules.drop("System", "System/Library/Siri/x", 1), "Siri")
+        self.assertIsNone(rules.drop("System", "System/Library/SiriX/x", 1))
+        self.assertIsNone(rules.drop("Data", "Users/pi/movie.mov", 10**8))
+
+
+if __name__ == "__main__":
+    unittest.main()

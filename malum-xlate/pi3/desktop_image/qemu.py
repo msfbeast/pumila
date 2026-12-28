@@ -150,7 +150,7 @@ def print_stats(name: str) -> None:
 
 
 def watch(seconds: float, names: list[str]) -> None:
-    """Goes by the size of the screenshot: text or black, then the menu bar, then a photograph behind it."""
+    """Goes by the size of the screenshot, so a screen full of boot text can pass for a menu bar."""
     end, state = time.monotonic() + seconds, dict.fromkeys(names, "")
     while time.monotonic() < end and set(state.values()) != {"wallpaper"}:
         for n in names:

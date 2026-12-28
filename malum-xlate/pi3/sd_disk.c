@@ -45,6 +45,7 @@ static void __attribute__((noreturn)) stop(const char *why, uint64_t value) {
 
 static uint32_t g_rca = 0;
 static int g_block_addressed = 0;
+static int g_slow = 1; /* still at the 400 kHz that finding the card takes */
 
 static void delay_us(uint64_t us) {
     const uint64_t end = bcm_ticks() + bcm_ticks_in_ms(1000) / 1000000u * us + 1u;
@@ -70,6 +71,9 @@ static int wait_int(uint32_t bit) {
 static int command(uint32_t index, uint32_t arg, uint32_t flags) {
     const uint32_t busy = (flags & (1u << 21)) || (flags & RSP_48BUSY) == RSP_48BUSY ? 3u : 1u;
     if (!wait_reg(0x24, busy, 0, 1000)) return 0;
+    /* The controller can lose a second write to a register within two clocks of the card, 5 us at the slow one, and
+     * wait_int() has just written this one. */
+    if (g_slow) delay_us(10);
     INTERRUPT = 0xffffffffu;
     ARG1 = arg;
     CMDTM = (index << 24) | flags;
@@ -139,6 +143,7 @@ void sd_disk_init(void) {
     if (!app_command(6, 2, RSP_48 | CHECKED)) stop("SD card refused four data lines", INTERRUPT);
     CONTROL0 |= 2u;
     if (!set_clock(25000000u)) stop("SD clock is not stable", CONTROL1);
+    g_slow = 0;
 }
 
 #ifdef PI3_DISK_DMA /* only tried in QEMU, where it is far faster than reading DATA in a loop */

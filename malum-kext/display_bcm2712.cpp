@@ -35,6 +35,7 @@ namespace {
 // setConsoleInfo() op that updates the running console without replacing the
 // physical boot record IOBootFramebuffer uses.
 inline constexpr uint32_t kPEGraphicsMode = 1u;
+inline constexpr uint32_t kPEReleaseScreen = 5u; /* the console stops drawing */
 inline constexpr uint32_t kProvInstanceSize = 0x180u;
 inline constexpr uint32_t kMfbInstanceSize  = 0x2000u;
 inline constexpr uint32_t kUcInstanceSize = 0x280u;
@@ -1737,6 +1738,9 @@ static void present_cpu(MfbUcState *st, uint32_t sid) noexcept {
                       target.draw(image, {0, 0, static_cast<int32_t>(w), static_cast<int32_t>(h)},
                                   {0, 0, static_cast<int32_t>(d.fb.width), static_cast<int32_t>(d.fb.height)}, true);
         if (ok) {
+            // Until here the screen shows the boot text; from here on the text would cover the desktop.
+            if (!d.vsync_flips)
+                kpi_IOPlatformExpert_setConsoleInfo(kpi_IOService_getPlatform(), nullptr, kPEReleaseScreen);
             show_pointer(d, true);
             cpu_cache_clean_inv(d.fb_pixels, d.fb_frame_bytes);
         }
