@@ -1,21 +1,18 @@
-# Pi 3 VideoCore IV handoff · 27 Dec 2026
+# Pi 3 VideoCore IV test
 
-Work on `codex/pi3-vc4`, based on `cdc921e`. The probe, tests and this handoff are tracked
-on the VC4 branch. Build outputs, local logs and external tools are ignored and can be regenerated.
-Keep the CPU renderer and GUI branch isolated. The four-core QEMU Language Chooser and pointer
-fix is in separate commit `647c59a`. Single-core shell boot was reported, but single-core Recovery
-GUI validation remains open. The GUI patch applied in a dry run. No combined build or merge was performed.
+A standalone test of the Pi 3's graphics chip. It is not part of the desktop, has only run on a simulated chip, and is not a
+graphics driver.
 
 ## Read first: this shader cannot speed up the desktop
 
-Claude Code took over later on 27 Dec. Replaying one Language Chooser frame with the plug-in's CPU rasteriser on a Mac
+Replaying one Language Chooser frame with the plug-in's CPU rasteriser on a Mac
 takes about 2,100 million instructions, without its blur and mask. The conversion these shaders do takes
 6 to 32 million, 0.3 to 1.4 %. WindowServer's own drawing is the cost. One plain 1:1 image blend takes about
 1,050 to 1,170 instructions a pixel; a NEON loop did it in 6 to 13, closer to the exact result (0.0002 off at
-most, against 0.011). The GUI branch has that path, and one for
-window shadows, since `18f414b`: 477 million instructions remain, of which the conversion is still a small part. Time
+most, against 0.011). The CPU renderer now has that path, and one for
+window shadows: 477 million instructions remain, of which the conversion is still a small part. Time
 that before any GPU drawing. These are Mac instruction counts, not Pi times: on a Pi, memory speed will
-limit the gain. `build/vc4/frame-cost/run.sh` (local) repeats them.
+limit the gain.
 
 macOS card files use `gpu_mem=16`, for which the firmware loads its cut-down version without 3D. Any use of
 the V3D under macOS also needs `start.elf`, a larger `gpu_mem` and a new layout in `pi3_layout.h`.
@@ -42,7 +39,7 @@ The default build still uses CPU scanout. No GPU plug-in, IOSurface import, disp
   `vc4_board.cpp` answers for the missing V3D over QEMU's debugger port.
 - The probe prints the QPU count, V3D clock and time of each job on 1, 4, 8 and 12 QPUs.
 
-## Reproduce from this worktree
+## Run it
 
 ```sh
 python3 tests/test_pi3_vc4.py -v
@@ -59,18 +56,13 @@ corruption and overrun. 15 deliberate faults were tried in the code; the one tha
 existing Pi 3 tests and the audit pass. The final image has SHA-256
 `0b84d4d382c99f7d5215cfe5010f0cae62fc43af0e4cd173ebdbd851a7e1950a`.
 
-All eight shader binaries disassembled and reassembled byte-for-byte. Use
-`export PATH="$PWD/build/vc4tools:$PATH"` for the optional README commands. The tools are local build
-artifacts. Before the takeover, three RGB screenshots from Claude's wn1 run (sweep, click2, s6) converted to half floats
-and replayed through the model round-tripped exactly. This checked screenshot replay only.
-The CPU bundle rebuilt byte-identically on the cdc921e baseline with ten existing warnings.
+All eight shader binaries were disassembled and reassembled byte for byte.
 
 ## Next steps
 
 1. Keep the renderer disabled. The host model cannot establish hardware timing or cache visibility. Little is left to
    learn here without a board.
-2. Only after the owner authorizes an identified board test and a maintainer reviews submission, use a separate
-   standalone boot per the README. Record firmware, memory split, image hash, boot ID and raw UART.
+2. On a board, use a separate standalone boot per the README. Record firmware, memory split, image hash, boot ID and raw UART.
    Require 40 completed QPU cases, clear and copy, and `VC4: offscreen pixels passed` across repeated
    cold boots. On failure preserve the first failing stage and register dump. Do not retry live buffers.
 3. Before any integration, benchmark CPU conversion, cache maintenance, staging, GPU completion and total

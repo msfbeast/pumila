@@ -1,11 +1,54 @@
 # ProjectMalum-Pi3
 
-Experimental bare-metal **Raspberry Pi 3 (BCM2837 / Cortex-A53, ARMv8.0-A)** port of
-[ProjectMalum](https://github.com/Cam396/ProjectMalum), booting Apple `macOS 27.2.1` (`26B131`,
-`vma2`) in `qemu-system-aarch64 -M raspi3b` first toward a serial UART + 800x480 framebuffer
-Darwin shell. On 27 Dec 2026 it also booted on a real Raspberry Pi 3 Model B (revision `a02082`) from a
-microSD card, to the single-user `localhost:/ root#` prompt on an HDMI screen. On 28 Dec 2026 the full macOS desktop
-ran on the same board, on one core and on four (see "On a real board").
+macOS 27.2.1 (`26B131`) on a **Raspberry Pi 3 Model B**: four Cortex-A53 cores and 1 GB of RAM. It runs on the board itself,
+with no Linux underneath and no remote desktop. A small hypervisor stands in for the processor features the Pi 3 lacks,
+and the CPU draws the whole desktop.
+
+This is an experimental port of [Project Malum](https://github.com/Cam396/ProjectMalum), which brought macOS to the
+Raspberry Pi 5. Most of what makes it possible is theirs: see [Credits](#credits).
+
+> **There is no Apple software here, and no image to download.** You fetch macOS from Apple yourself. What you build
+> contains Apple's software, so don't share it. Apple's licence allows macOS only on Apple hardware; check what applies
+> to you before you use this.
+
+## What works
+
+Seen on one board (revision `a02082`), on 28 Dec 2026:
+
+| | |
+| --- | --- |
+| Works | Desktop, Dock, Finder, Calculator, Control Center, Safari's start page, a wired USB mouse, HDMI, one or four cores |
+| Slow | On four cores the wallpaper takes about 3 min 25 s from the kernel's start, and Calculator about 90 s to open |
+| Doesn't work | Network, sound, graphics acceleration |
+| Not tried on a board | Keyboard, a clean shutdown, a run longer than 22 minutes, the Pi 3B+, two cores |
+| Known faults | No icon on the Utilities folder, thin lines in Calculator, the menu bar can hide until an app opens |
+
+**What you can rebuild from this repository today:** the kernel and boot files, up to a root shell in QEMU or on a board.
+**What you can't yet:** the desktop disk. It was made in many small steps, and those scripts still need to be turned into
+one that others can run. The scripts for the steps after that are here (see "Desktop storage experiment").
+
+## Start from nothing
+
+You need an Apple silicon Mac with Xcode's command line tools, Python 3.11 or later, and QEMU with `raspi3b`
+(`brew install qemu`; checked with 11.1.2). `make help` lists every target.
+
+1. Download `UniversalMac_27.2.1_26B131_Restore.ipsw` (25.6 GB) from Apple. The address is `IPSW_URL` in
+   `malum-xlate/fetch_macos27_rootfs.py`.
+2. Unpack the kernel, DeviceTree, trust caches and RAM disk into `build/`:
+
+   ```sh
+   python3 malum-xlate/extract_ipsw.py /path/to/UniversalMac_27.2.1_26B131_Restore.ipsw --ramdisk
+   ```
+3. Build, and boot to a root shell in QEMU:
+
+   ```sh
+   make xlate shim
+   make boot-ramdisk          # one core
+   make boot-ramdisk CPUS=4   # four cores
+   ```
+4. For a board, put `bootcode.bin`, `start_cd.elf` and `fixup_cd.dat` from
+   [raspberrypi/firmware](https://github.com/raspberrypi/firmware/tree/stable/boot) in `build/downloads/rpi-firmware`,
+   run `make sdcard CONSOLE=screen`, and copy `build/sdcard` to a FAT32 card. Nothing here ever writes to a card.
 
 ## What Makes Pi 3 Different From Pi 5
 
@@ -108,20 +151,6 @@ All Pi 5 defaults stay unchanged:
 | `0x3DC00000 .. 0x3E000000` | Framebuffer (4 MiB) |
 | `0x3F000000 .. 0x40FFFFFF` | BCM2837 MMIO + virtual GICv2 window (`0x3FF00000`/`0x3FF01000`) |
 
-## Quick Start
-
-Requires macOS Apple Silicon (or Linux with cross toolchain), `clang`, `python3`, and
-`qemu-system-aarch64` with `raspi3b` support. Payloads live under `build/` (gitignored).
-
-```sh
-make test          # Run xlate unit tests
-make audit         # Run repository hygiene audit
-make xlate         # Translate vma2_raw.img -> vma2_arm64_pi3.img
-make shim          # Compile & inject Cortex-A53 EL1/EL0 shim + LSE handler
-make boot          # Boot kernel only in QEMU raspi3b
-make boot-ramdisk  # Boot kernel + 356 MiB APFS Restore RAMDisk in QEMU raspi3b
-```
-
 ## Verified Status (QEMU `raspi3b`)
 
 - XNU `27.2.0` (`26B131`) boots through `pmap_startup` (~7-9 ms), `vm_page_bootstrap`,
@@ -146,11 +175,6 @@ make boot-ramdisk  # Boot kernel + 356 MiB APFS Restore RAMDisk in QEMU raspi3b
   cache or TLB maintenance fault could still show up only on a board. This board's `REVIDR_EL1`
   is `0x80`, bit 8 clear, so it does need the erratum 843419 fix.
 
-## Attribution
-
-Based on [Cam396/ProjectMalum](https://github.com/Cam396/ProjectMalum). See `LICENSE` and
-`THIRD_PARTY_NOTICES.md`.
-
 ## Graphics
 
 An experiment. It began in QEMU, with a trimmed copy of the macOS Recovery system on an emulated SD card. On four
@@ -164,7 +188,7 @@ logs in by itself on four cores and shows the wallpaper, menu bar and Dock after
 open, and Calculator starts from a click in the Dock and works with the mouse. One core gets there too, in 30 to 40
 minutes. WindowServer hands the pointer to the display driver as a layer of its own; the Pi 3 has no hardware plane for
 it here, so the driver draws it over the finished frame (`cursor::Painter` in `malum-kext/display_scanout.hpp`). The
-image is built by scripts that are not part of the repository yet. Known faults: the Utilities folder has no icon, thin
+disk is not something this repository can build yet. Known faults: the Utilities folder has no icon, thin
 diagonal lines and unevenly shaded buttons show in Calculator, and everything is slow.
 
 - `make gui` adds the display driver from `malum-kext/` to the kernel; `malum_pi3=1` starts it. It copies each frame
@@ -196,8 +220,8 @@ diagonal lines and unevenly shaded buttons show in Calculator, and everything is
 
 ## More Than One Core
 
-`CPUS=1` is the default and the recovery configuration. `CPUS=2` and `CPUS=4` are experimental, need the RAMDisk, and have
-only run in QEMU:
+`CPUS=1` is the default and the recovery configuration. `CPUS=2` and `CPUS=4` are experimental, and the commands here
+need the RAMDisk. Four cores have also run the desktop on a board:
 
 ```sh
 make boot-ramdisk CPUS=4                     # boot to the shell prompt
@@ -281,9 +305,9 @@ mounts before cleanup. Keep Apple images and their contents local.
 
 A host rebuild reduced Preboot from 7,419 to 3,020 MiB. All 84 cache files matched after remount.
 The disk still has its original 32 GiB geometry and about 17.92 GiB of allocated space in the main
-APFS container. Do not truncate the file or flash this checkpoint.
+APFS container. Do not truncate the file, and do not write it to a card.
 
-`malum-xlate/pi3/desktop_image/` does the rest, with the checkpoint as `build/lite/work.img` and the untouched
+`malum-xlate/pi3/desktop_image/` does the rest, with this result as `build/lite/work.img` and the untouched
 original as `build/lite/base.img`. Both are only read:
 
 ```sh
@@ -323,3 +347,34 @@ time, two thirds of it spent in the system. There is no network. A clean shutdow
 
 The Pi's firmware draws a yellow lightning bolt over the picture when its supply voltage is too low, and slows the
 processor meanwhile. Use a 5 V, 2.5 A supply.
+
+### Finding and removing the slow parts
+
+Cortex-A53 has none of the atomic instructions (LSE) that macOS uses everywhere, so each one traps and is emulated. In QEMU
+on four cores that took about a third of the processor's time.
+
+- **Profiler.** `desktop_image/profile.py` prepares boot files whose EL2 (`profile.c`) samples every core into `PROFILE.BIN` on
+  the card, and reads the samples back by program, kernel function and cause. It is off unless you use those files.
+- **Apple's libraries.** `lib_atomics.py` writes a table of replacements for 2,766 places in the shared cache, picked by profiling.
+  With `pi3_el1_shim.py --library-atomics` and `build_card_pi3.py --library-atomics TABLE`, the kernel puts a branch to an
+  exclusive load and store in place of each one it meets. Only memory changes, never the disk. It is off by default.
+  `tests/test_pi3_lib_atomics.py` compares every variant with the real instruction on an Apple CPU.
+
+In QEMU on four cores, one run each, this took programs' share of emulation from about 20 % to 3 %, and the wallpaper from
+about 15 minutes to 12. It has not run on a board. The kernel's own atomics are now the largest loss, about 22 %.
+
+### The Pi 3's graphics chip
+
+`malum-kext/vc4_*.hpp` and `tests/pi/` hold a standalone test for VideoCore IV. It passes on a simulated chip and has never
+run on a real one. The desktop does not use it. See [tests/pi/VC4.md](tests/pi/VC4.md).
+
+## Credits
+
+- **[Project Malum](https://github.com/Cam396/ProjectMalum)**, by [Cam396](https://github.com/Cam396) and its contributors: the
+  kernel translation, boot code, drivers and Metal software renderer this port is built on.
+- **[Pectin](https://github.com/Cosmo/pectin)**, by [Cosmo](https://github.com/Cosmo), and
+  [Jeff Geerling](https://github.com/geerlingguy), who help build Malum.
+- **The Pi 3 port:** msfbeast, who directed the work and tested it on the board. Most of the
+  code was written with AI coding agents: Google Antigravity (the first version), Claude Code and OpenAI Codex.
+
+The licence is Malum's, MIT. See `LICENSE` and `THIRD_PARTY_NOTICES.md`.

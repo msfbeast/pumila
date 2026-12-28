@@ -3,6 +3,10 @@
   <a href="docs/assets/logo/malum-dark.svg#gh-dark-mode-only"><img src="docs/assets/logo/malum-dark.svg" alt="Malum" width="350"></a>
 </h1>
 
+> **This is the Raspberry Pi 3 port of Project Malum.** Start with **[PI3_README.md](PI3_README.md)**. Everything below is
+> the original project's page, about the Raspberry Pi 5. For a Pi 5, use
+> [Cam396/ProjectMalum](https://github.com/Cam396/ProjectMalum).
+
 ![A Raspberry Pi 5 up close, with the words: This runs macOS.](docs/assets/hero.webp)
 
 <p align="center"><strong>On a Raspberry Pi 5. With hardware-accelerated Metal graphics.</strong><br>

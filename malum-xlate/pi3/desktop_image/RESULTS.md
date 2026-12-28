@@ -2,7 +2,7 @@
 
 Image: `build/lite/macos12-c.img`, exactly 12,884,901,888 bytes, for a 16 GB card.
 SHA-256 `deb1ecdde84d5cebdd5fa09201206d35405e1f5b5de0dffdafcd6e5f0c22cc53`.
-Source: the cache-compressed checkpoint, `work.img`. `base.img` is still bit for bit the original 32 GiB image.
+Source: the desktop disk with its caches compressed, `work.img`. `base.img` is still bit for bit the original 32 GiB image.
 
 ## Checks
 | Check | Result |
