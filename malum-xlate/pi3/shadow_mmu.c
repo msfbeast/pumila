@@ -15,7 +15,9 @@
 /* EL2 Arena layout inside [PI3_EL2_ARENA_BASE .. PI3_EL2_ARENA_END):
  *   0x00400000 .. 0x00404000 : Stage-2 L1, L2, L2_MMIO + EL2 Stage-1 L1, L2
  *   0x00404000 .. 0x00604000 : Stage-2 4 KiB L3 pages (512 * 4 KiB = 2 MiB covering 0..1 GiB)
- *   0x00604000 .. 0x00684000 : Guest PT metadata array (65,536 * 8 B = 512 KiB)
+ *   0x00608000 .. 0x00688000 : Guest PT metadata array (65,536 * 8 B = 512 KiB)
+ *   0x00688000 .. 0x0069C000 : One PoolPage for each page of the pool below
+ *   0x0069C000 .. 0x00700000 : L3Mirror records (12,800 * 32 B)
  *   0x00700000 .. 0x02E00000 : 4 KiB Shadow Stage-1 page-table pool (~39 MiB = 9,984 pages)
  */
 #define S2_L1_PA       0x00400000ULL
@@ -25,8 +27,12 @@
 #define S2_L3_BASE     0x00404000ULL
 #define EL2_L2_PA      0x00604000ULL
 #define PT_META_PA     0x00608000ULL
+#define POOL_INFO_PA   0x00688000ULL
+#define L3_MIRRORS_PA  0x0069C000ULL
 #define SHADOW_POOL_PA 0x00700000ULL
+#ifndef SHADOW_POOL_END /* the tests use a small pool */
 #define SHADOW_POOL_END 0x02E00000ULL
+#endif
 
 #define PT_NONE 0u
 #define PT_L1   1u
@@ -36,10 +42,26 @@
 typedef struct {
     uint8_t role;       /* PT_NONE, PT_L1, PT_L2, PT_L3 */
     uint8_t root_slot;  /* index into g_roots */
-    uint8_t shared;     /* also linked from other roots, at the same VA (the commpage's L3) */
-    uint8_t pad;
-    uint32_t va_hi36;   /* VA[46:14] >> 14? Wait: L2 has VA[46:36] (11b), L3 has VA[46:25] (22b)! */
+    uint16_t shared : 1;  /* also linked from other roots, at the same VA (the shared cache's L3s) */
+    uint16_t mirror : 15; /* PT_L3: its L3Mirror */
+    uint32_t va_hi36;     /* VA[46:36] (11 bits) for an L2, VA[46:25] (22 bits) for an L3 */
 } GuestPtMeta;
+
+/* A guest L3 maps 32 MiB: sixteen of our L3 pages. Every address space that links the guest's table links these same
+ * pages, so each program's view of the shared cache costs pointers, not copies. A page exists exactly while some
+ * shadow L2 entry points to it, and then agrees with the guest's 128 entries. 0 = no page. */
+typedef struct {
+    uint16_t page[16]; /* index into the pool; a free record keeps the next free one in page[0] */
+} L3Mirror;
+#define MAX_L3_MIRRORS ((uint32_t)((SHADOW_POOL_PA - L3_MIRRORS_PA) / sizeof(L3Mirror)))
+
+typedef struct {
+    uint16_t refs;   /* shadow L2 entries that point to this page; 0 for pages that are not a mirror's */
+    uint16_t mirror; /* whose page this is, and which of its sixteen */
+    uint16_t part;
+    uint16_t pad;
+} PoolPage;
+_Static_assert(((SHADOW_POOL_END - SHADOW_POOL_PA) >> 12) * sizeof(PoolPage) <= L3_MIRRORS_PA - POOL_INFO_PA, "pool info");
 
 #define MAX_SHADOW_ROOTS 256u
 typedef struct {
@@ -51,11 +73,15 @@ typedef struct {
 } ShadowRoot;
 
 static volatile GuestPtMeta *const g_pt_meta = (volatile GuestPtMeta *)PT_META_PA;
+static PoolPage *const g_pool_info = (PoolPage *)POOL_INFO_PA;
+static L3Mirror *const g_l3_mirrors = (L3Mirror *)L3_MIRRORS_PA;
+static uint32_t g_mirror_next = 1; /* record 0 stays unused */
+static uint32_t g_mirror_free = 0;
 static ShadowRoot g_roots[MAX_SHADOW_ROOTS];
 static uint32_t g_root_count = 0;
 static uint32_t g_root_clock = 0;
 static uint32_t g_busy_slot = MAX_SHADOW_ROOTS; /* the root whose shadow is being changed */
-static uint64_t g_pool_next = SHADOW_POOL_PA;
+static uint64_t g_pool_next = SHADOW_POOL_PA + 0x1000ULL; /* page 0 is never used: 0 means "none" in L3Mirror */
 static uint64_t g_free_head = 0;   /* freed shadow pages, linked through their first word */
 static int g_free_needs_tlbi = 0;  /* a freed page or a removed block may still be in the TLB */
 
@@ -127,6 +153,47 @@ static uint64_t alloc_shadow_4k(void) {
     return pa;
 }
 
+static void free_shadow_4k(uint64_t pa) {
+    *(volatile uint64_t *)pa = g_free_head;
+    g_free_head = pa;
+    g_free_needs_tlbi = 1;
+}
+
+static inline uint32_t pool_index(uint64_t pa) { return (uint32_t)((pa - SHADOW_POOL_PA) >> 12); }
+static inline uint64_t pool_pa(uint32_t index) { return SHADOW_POOL_PA + ((uint64_t)index << 12); }
+
+static __attribute__((noreturn)) void mirror_stop(const char *why) {
+    bcm_screen_alert();
+    ++pi3_stats.cpu[cpu_index()].faults;
+    uart_puts_raw(why);
+    for (;;) __asm__ volatile("wfe");
+}
+
+static uint32_t mirror_alloc(void) {
+    uint32_t i = g_mirror_free;
+    if (i) g_mirror_free = g_l3_mirrors[i].page[0];
+    else if (g_mirror_next < MAX_L3_MIRRORS) i = g_mirror_next++;
+    else mirror_stop("[SHADOW-MMU] OUT OF L3 MIRRORS!\n");
+    for (uint32_t k = 0; k < 16u; ++k) g_l3_mirrors[i].page[k] = 0;
+    return i;
+}
+
+static void mirror_free(uint32_t i) {
+    for (uint32_t k = 0; k < 16u; ++k) {
+        if (g_l3_mirrors[i].page[k]) mirror_stop("[SHADOW-MMU] DEAD L3 STILL MIRRORED!\n");
+    }
+    g_l3_mirrors[i].page[0] = (uint16_t)g_mirror_free;
+    g_mirror_free = i;
+}
+
+static void mirror_page_unref(uint64_t pa) {
+    PoolPage *info = &g_pool_info[pool_index(pa)];
+    if (info->refs == 0) mirror_stop("[SHADOW-MMU] L3 MIRROR FREED TWICE!\n");
+    if (--info->refs) return;
+    g_l3_mirrors[info->mirror].page[info->part] = 0;
+    free_shadow_4k(pa);
+}
+
 /* Unhook the table at parent[idx], if any, and free it. level is the child's: 1, 2 or 3. */
 static void shadow_free_entry(uint64_t *parent, uint32_t idx, uint32_t level) {
     const uint64_t e = parent[idx];
@@ -136,11 +203,12 @@ static void shadow_free_entry(uint64_t *parent, uint32_t idx, uint32_t level) {
     g_free_needs_tlbi = 1;
     if ((e & 3ULL) != 3ULL) return; /* a 2 MiB block */
     uint64_t *child = (uint64_t *)(e & 0x0000fffffffff000ULL);
-    if (level < 3u) {
-        for (uint32_t i = 0; i < 512u; ++i) shadow_free_entry(child, i, level + 1u);
+    if (level == 3u) {
+        mirror_page_unref((uint64_t)child);
+        return;
     }
-    child[0] = g_free_head;
-    g_free_head = (uint64_t)child;
+    for (uint32_t i = 0; i < 512u; ++i) shadow_free_entry(child, i, level + 1u);
+    free_shadow_4k((uint64_t)child);
 }
 
 static inline uint64_t *s2_pte_ptr(uint64_t ipa) {
@@ -201,13 +269,14 @@ static uint64_t *shadow_get_or_alloc_table(uint64_t *parent, uint32_t idx) {
     return (uint64_t *)child;
 }
 
+static uint64_t *shadow_l2_for(uint64_t l0_pa, uint64_t va) {
+    uint64_t *l1 = shadow_get_or_alloc_table((uint64_t *)l0_pa, (uint32_t)((va >> 39) & 0xffu));
+    return shadow_get_or_alloc_table(l1, (uint32_t)((va >> 30) & 0x1ffu));
+}
+
 static void shadow_map_2m_block(uint64_t l0_pa, uint64_t va_2m, uint64_t desc_2m) {
-    uint32_t l0_i = (uint32_t)((va_2m >> 39) & 0xffu);
-    uint32_t l1_i = (uint32_t)((va_2m >> 30) & 0x1ffu);
     uint32_t l2_i = (uint32_t)((va_2m >> 21) & 0x1ffu);
-    uint64_t *l0 = (uint64_t *)l0_pa;
-    uint64_t *l1 = shadow_get_or_alloc_table(l0, l0_i);
-    uint64_t *l2 = shadow_get_or_alloc_table(l1, l1_i);
+    uint64_t *l2 = shadow_l2_for(l0_pa, va_2m);
     l2[l2_i] = desc_2m;
     dcache_clean_line(&l2[l2_i]);
 }
@@ -231,33 +300,6 @@ static void shadow_unmap_64g(uint64_t l0_pa, uint64_t va_64g) {
     uint64_t *l1 = (uint64_t *)(e & 0x0000fffffffff000ULL);
     const uint32_t base = (uint32_t)((va_64g >> 30) & 0x1c0u);
     for (uint32_t k = 0; k < 64u; ++k) shadow_free_entry(l1, base + k, 2u);
-}
-
-static void shadow_map_4k_page(uint64_t l0_pa, uint64_t va_4k, uint64_t desc_4k) {
-    uint32_t l0_i = (uint32_t)((va_4k >> 39) & 0xffu);
-    uint32_t l1_i = (uint32_t)((va_4k >> 30) & 0x1ffu);
-    uint32_t l2_i = (uint32_t)((va_4k >> 21) & 0x1ffu);
-    uint32_t l3_i = (uint32_t)((va_4k >> 12) & 0x1ffu);
-    uint64_t *l0 = (uint64_t *)l0_pa;
-    uint64_t *l1 = shadow_get_or_alloc_table(l0, l0_i);
-    uint64_t *l2 = shadow_get_or_alloc_table(l1, l1_i);
-    /* If previously a 2 MiB block sat at l2[l2_i], split it into 512 * 4 KiB pages */
-    if ((l2[l2_i] & 3ULL) == 1ULL) {
-        uint64_t old_block = l2[l2_i];
-        uint64_t blk_pa = old_block & 0x0000ffffffe00000ULL;
-        uint64_t attrs = (old_block & ~0x0000ffffffe00fffULL) | (old_block & 0xffcULL) | 3ULL;
-        uint64_t new_l3 = alloc_shadow_4k();
-        uint64_t *l3p = (uint64_t *)new_l3;
-        for (uint32_t m = 0; m < 512u; ++m) {
-            l3p[m] = (blk_pa + ((uint64_t)m << 12)) | attrs;
-            if ((m & 7u) == 0u) dcache_clean_line(&l3p[m]);
-        }
-        l2[l2_i] = new_l3 | 3ULL;
-        dcache_clean_line(&l2[l2_i]);
-    }
-    uint64_t *l3 = shadow_get_or_alloc_table(l2, l2_i);
-    l3[l3_i] = desc_4k;
-    dcache_clean_line(&l3[l3_i]);
 }
 
 /* Convert guest 16 KiB leaf descriptor attributes to ARMv8.0 4 KiB leaf attributes.
@@ -340,6 +382,7 @@ static int pt_is_live(uint64_t pt_pa) {
 /* About to write to a tracked page: if it is no longer a page table, stop tracking it. Returns 1 if so. */
 static int release_if_dead(uint64_t pt_pa) {
     if (pt_is_live(pt_pa)) return 0;
+    if (g_pt_meta[pt_pa >> 14].role == PT_L3) mirror_free(g_pt_meta[pt_pa >> 14].mirror);
     g_pt_meta[pt_pa >> 14].role = PT_NONE;
     s2_set_16k_ap(pt_pa, 3ULL);
     return 1;
@@ -361,51 +404,80 @@ static void register_guest_pt(uint64_t pt_pa, uint8_t role, uint8_t root_slot, u
         if (m->root_slot != root_slot) m->shared = 1;
         return;
     }
+    if (tracked && m->role == PT_L3) mirror_free(m->mirror);
     m->role = role;
     m->root_slot = root_slot;
     m->shared = 0;
+    m->mirror = role == PT_L3 ? mirror_alloc() : 0u;
     m->va_hi36 = va_hi36;
     if (!tracked) s2_set_16k_ap(pt_pa, 1ULL); /* RO in Stage-2 */
 }
 
-static void sync_guest_l3_entry(uint8_t root_slot, uint64_t va_32m_base, uint32_t l3_idx, uint64_t g_pte) {
-    g_busy_slot = root_slot;
-    uint64_t l0_pa = g_roots[root_slot].shadow_l0;
-    uint64_t va_16k = va_32m_base | ((uint64_t)l3_idx << 14);
-    if ((g_pte & 3ULL) == 3ULL) {
-        uint64_t pa_base = g_pte & 0x0000ffffffffc000ULL;
-        uint64_t attrs = convert_leaf_attrs(g_pte, 3ULL);
-        for (uint32_t m = 0; m < 4u; ++m) {
-            shadow_map_4k_page(l0_pa, va_16k + ((uint64_t)m << 12), (pa_base + ((uint64_t)m << 12)) | attrs);
+/* One guest entry is four of ours. */
+static void mirror_write_entry(uint64_t *l3, uint32_t index_in_page, uint64_t g_pte) {
+    const uint64_t first = (g_pte & 3ULL) == 3ULL ? (g_pte & 0x0000ffffffffc000ULL) | convert_leaf_attrs(g_pte, 3ULL) : 0ULL;
+    for (uint32_t m = 0; m < 4u; ++m) l3[index_in_page * 4u + m] = first ? first + ((uint64_t)m << 12) : 0ULL;
+    dcache_clean_line(&l3[index_in_page * 4u]);
+}
+
+/* The page that mirrors part `part` of this guest L3, made now if it does not exist and has something to hold.
+ * The caller gets a reference, or 0. Making one can evict address spaces, but not the busy one. */
+static uint64_t mirror_page_ref(uint32_t mirror, uint64_t l3_pa, uint32_t part) {
+    const volatile uint64_t *g_l3 = (const volatile uint64_t *)l3_pa + part * 128u;
+    uint32_t index = g_l3_mirrors[mirror].page[part];
+    if (!index) {
+        uint32_t i = 0;
+        while (i < 128u && (g_l3[i] & 3ULL) != 3ULL) ++i;
+        if (i == 128u) return 0ULL;
+        const uint64_t pa = alloc_shadow_4k();
+        for (; i < 128u; ++i) {
+            if ((g_l3[i] & 3ULL) == 3ULL) mirror_write_entry((uint64_t *)pa, i, g_l3[i]);
         }
-    } else {
-        for (uint32_t m = 0; m < 4u; ++m) {
-            uint64_t va_4k = va_16k + ((uint64_t)m << 12);
-            uint32_t l0_i = (uint32_t)((va_4k >> 39) & 0xffu);
-            uint32_t l1_i = (uint32_t)((va_4k >> 30) & 0x1ffu);
-            uint32_t l2_i = (uint32_t)((va_4k >> 21) & 0x1ffu);
-            uint32_t l3_i = (uint32_t)((va_4k >> 12) & 0x1ffu);
-            uint64_t *l0 = (uint64_t *)l0_pa;
-            if ((l0[l0_i] & 3ULL) != 3ULL) continue;
-            uint64_t *l1 = (uint64_t *)(l0[l0_i] & 0x0000fffffffff000ULL);
-            if ((l1[l1_i] & 3ULL) != 3ULL) continue;
-            uint64_t *l2 = (uint64_t *)(l1[l1_i] & 0x0000fffffffff000ULL);
-            if ((l2[l2_i] & 3ULL) != 3ULL) continue;
-            uint64_t *l3 = (uint64_t *)(l2[l2_i] & 0x0000fffffffff000ULL);
-            l3[l3_i] = 0ULL;
-            dcache_clean_line(&l3[l3_i]);
-        }
+        __asm__ volatile("dmb ishst" ::: "memory"); /* complete before any CPU can walk to it */
+        index = pool_index(pa);
+        g_pool_info[index].mirror = (uint16_t)mirror;
+        g_pool_info[index].part = (uint16_t)part;
+        g_l3_mirrors[mirror].page[part] = (uint16_t)index;
     }
+    ++g_pool_info[index].refs;
+    return pool_pa(index);
 }
 
 static void sync_guest_l3_table(uint8_t root_slot, uint64_t l3_pa, uint64_t va_32m_base) {
+    if (l3_pa >= 0x40000000ULL) return;
     register_guest_pt(l3_pa, PT_L3, root_slot, (uint32_t)(va_32m_base >> 25));
-    const volatile uint64_t *g_l3 = (const volatile uint64_t *)l3_pa;
-    for (uint32_t i = 0; i < 2048u; ++i) {
-        uint64_t pte = g_l3[i];
-        if ((pte & 1ULL) == 0ULL) continue;
-        sync_guest_l3_entry(root_slot, va_32m_base, i, pte);
+    const uint32_t mirror = g_pt_meta[l3_pa >> 14].mirror;
+    /* The caller has taken down what was here, so nothing in these sixteen entries is overwritten. */
+    uint64_t *l2 = 0;
+    for (uint32_t part = 0; part < 16u; ++part) {
+        const uint64_t page = mirror_page_ref(mirror, l3_pa, part);
+        if (!page) continue;
+        if (!l2) l2 = shadow_l2_for(g_roots[root_slot].shadow_l0, va_32m_base);
+        uint64_t *entry = &l2[((va_32m_base >> 21) & 0x1f0u) + part];
+        *entry = page | 3ULL;
+        dcache_clean_line(entry);
     }
+}
+
+/* The guest changed one entry of a tracked L3. */
+static void sync_guest_l3_entry(uint64_t l3_pa, uint64_t va_32m_base, uint32_t l3_idx, uint64_t g_pte) {
+    const uint32_t mirror = g_pt_meta[l3_pa >> 14].mirror, part = l3_idx >> 7;
+    if (g_l3_mirrors[mirror].page[part]) { /* every root that links the table links this page */
+        mirror_write_entry((uint64_t *)pool_pa(g_l3_mirrors[mirror].page[part]), l3_idx & 127u, g_pte);
+        return;
+    }
+    if ((g_pte & 3ULL) != 3ULL) return;
+    g_busy_slot = MAX_SHADOW_ROOTS;
+    const uint64_t page = mirror_page_ref(mirror, l3_pa, part); /* our own reference, until all are linked */
+    for (uint32_t slot = 0; slot < g_root_count; ++slot) {
+        if (!pt_linked(slot, l3_pa, PT_L3, (uint32_t)(va_32m_base >> 25))) continue;
+        g_busy_slot = slot;
+        uint64_t *entry = &shadow_l2_for(g_roots[slot].shadow_l0, va_32m_base)[((va_32m_base >> 21) & 0x1f0u) + part];
+        ++g_pool_info[pool_index(page)].refs;
+        *entry = page | 3ULL;
+        dcache_clean_line(entry);
+    }
+    mirror_page_unref(page);
 }
 
 static void sync_guest_l2_entry(uint8_t root_slot, uint64_t va_64g_base, uint32_t l2_idx, uint64_t g_pte) {
@@ -530,7 +602,7 @@ void shadow_mmu_init(void) {
     for (unsigned c = 0; c < PI3_CPUS; ++c) spaces[c].guest_sctlr = 0x30d00800ULL;
     /* 1. Zero PT metadata + build EL2 1:1 identity map covering [0 .. 2 GiB) */
     volatile uint64_t *meta = (volatile uint64_t *)PT_META_PA;
-    for (uint32_t i = 0; i < (65536u * sizeof(GuestPtMeta)) / 8u; ++i) meta[i] = 0ULL;
+    for (uint32_t i = 0; i < (SHADOW_POOL_PA - PT_META_PA) / 8u; ++i) meta[i] = 0ULL; /* and pool info, mirrors */
 
     zero_4k(EL2_L1_PA);
     zero_4k(EL2_L2_PA);
@@ -746,20 +818,25 @@ static void sync_guest_pt_entry_at(uint64_t fault_pa) {
     uint32_t pte_idx = (uint32_t)((fault_pa & 0x3fffULL) >> 3);
     uint64_t val = *(const volatile uint64_t *)(fault_pa & ~7ULL);
     if (meta.role == PT_NONE) return;
+    if (meta.role == PT_L3) {
+        sync_guest_l3_entry(pt_pa, (uint64_t)meta.va_hi36 << 25, pte_idx, val);
+        /* The guest invalidates a changed page itself (guest_tlbi()). */
+        __asm__ volatile("dsb ish" ::: "memory");
+        return;
+    }
 
     /* Usually one root; a shared table is mirrored into every root that links it. */
     const int every = meta.shared || meta.role == PT_L1;
     for (uint32_t slot = every ? 0u : meta.root_slot; slot < (every ? g_root_count : meta.root_slot + 1u); ++slot) {
         if (!pt_linked(slot, pt_pa, meta.role, meta.va_hi36)) continue;
         if (meta.role == PT_L1) sync_guest_l1_entry((uint8_t)slot, pte_idx, val);
-        else if (meta.role == PT_L2) sync_guest_l2_entry((uint8_t)slot, (uint64_t)meta.va_hi36 << 36, pte_idx, val);
-        else sync_guest_l3_entry((uint8_t)slot, (uint64_t)meta.va_hi36 << 25, pte_idx, val);
+        else sync_guest_l2_entry((uint8_t)slot, (uint64_t)meta.va_hi36 << 36, pte_idx, val);
     }
 
-    /* The guest invalidates a changed page itself (guest_tlbi()). Tables and blocks we took away are ours to flush:
-     * its own invalidation by address would only cover part of them. */
+    /* Tables and blocks we took away are ours to flush: the guest's own invalidation by address would only cover part
+     * of them. */
     __asm__ volatile("dsb ish" ::: "memory");
-    if (meta.role != PT_L3) flush_removed();
+    flush_removed();
 }
 
 /* Write one tracked entry. An unchanged value must not be synced: that takes a table's mappings down for a moment,

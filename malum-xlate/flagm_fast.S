@@ -60,6 +60,11 @@ flagm_fast_entry:
     stp     x2, x3, [sp, #16]
     stp     x4, x5, [sp, #32]
     stp     x6, x7, [sp, #48]
+#ifdef MALUM_PI3
+    adr     x0, 1f                          // the Cortex-A53 has no atomics either: pi3/lse_fast.S
+    b       pi3_lse_fast
+1:
+#endif
 
     adrp    x0, flagm_trap_abi
     add     x0, x0, #:lo12:flagm_trap_abi

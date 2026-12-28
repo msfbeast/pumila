@@ -43,6 +43,8 @@ These are the kext's defaults. Your packed image can already set some, like `mal
 | Argument | Default | Effect |
 |---|---|---|
 | `malum_pi5` | `0` | `1` runs the Pi hardware stages before root discovery. |
+| `malum_pi3` | `0` | `1` starts the Raspberry Pi 3 parts (display, USB, SD card disk) and none of the Pi 5 hardware stages. |
+| `malum_display_trace` | `0` | Logs this many requests to the Pi 3 display driver. |
 | `malum_bootdev` | `1` | `0` turns off firmware-FDT `root=PARTUUID` matching and holding back non-startup disks before root. |
 | `pi5_arm_mhz` | `0` | ARM target in MHz. Zero picks the firmware maximum. Positive values are clamped to the firmware limits. |
 | `pi5_v3d_mhz` | `0` | V3D target in MHz. Same limits and same zero rule as ARM. |

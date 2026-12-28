@@ -111,7 +111,11 @@ class TestPi3EL2(unittest.TestCase):
     def test_four_cpus(self):
         self.check_cpus(4)
 
-    def check_cpus(self, cpus):
+    def test_small_shadow_pool(self):
+        """Room for little more than one address space on each CPU, so they are evicted all the time."""
+        self.check_cpus(4, "-DSHADOW_POOL_END=0x770000ULL")
+
+    def check_cpus(self, cpus, *flags):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             linked = boot.clang_tools.build(
@@ -130,6 +134,7 @@ class TestPi3EL2(unittest.TestCase):
                     "-mstrict-align",
                     f"-I{PI3}",
                     f"-DPI3_CPUS={cpus}",
+                    *flags,
                 ],
                 (PI3 / "malum_el2_pi3.ld").read_text(),
             )

@@ -16,7 +16,7 @@ static void __attribute__((noreturn)) stop(const char *why, uint64_t value) {
     for (;;) __asm__ volatile("wfe");
 }
 
-/* ---- SD card, through the Arasan controller. Polled and read-only. ---- */
+/* ---- SD card, through the Arasan controller. Polled. Written only with PI3_DISK_WRITE. ---- */
 
 #define REG(pa)  (*(volatile uint32_t *)(pa))
 #define GPIO(o)  REG(PI3_ARM_IO_BASE + 0x200000ULL + (o))
@@ -36,8 +36,10 @@ static void __attribute__((noreturn)) stop(const char *why, uint64_t value) {
 #define RSP_48BUSY (3u << 16)
 #define CHECKED    (3u << 19) /* response CRC and index */
 #define READ_MULTI ((1u << 21) | (1u << 5) | (1u << 4) | (1u << 2) | (1u << 1)) /* data, many, read, auto CMD12, count */
+#define WRITE_MULTI (READ_MULTI & ~(1u << 4))
 #define INT_CMD    0x01u
 #define INT_DONE   0x02u
+#define INT_WRITE  0x10u
 #define INT_READ   0x20u
 #define INT_ERROR  0xffff8000u
 
@@ -141,13 +143,14 @@ void sd_disk_init(void) {
 
 #ifdef PI3_DISK_DMA /* only tried in QEMU, where it is far faster than reading DATA in a loop */
 #define DMA(o) REG(PI3_ARM_IO_BASE + 0x7500ULL + (o)) /* channel 5 */
-static int dma_read(uint32_t *to, uint32_t bytes) {
+static int dma_copy(uint32_t *memory, uint32_t bytes, int to_card) {
     static uint32_t __attribute__((aligned(64))) cb[16]; /* a line of its own */
-    const uint64_t start = (uint64_t)to;
-    /* 32-bit reads paced by the card controller (request 11), to rising addresses, each write acknowledged. */
-    cb[0] = (11u << 16) | (1u << 10) | (1u << 4) | (1u << 3);
-    cb[1] = 0x7e300020u;
-    cb[2] = 0xc0000000u | (uint32_t)start;
+    const uint64_t start = (uint64_t)memory;
+    /* 32 bits at a time paced by the card controller (request 11), memory at rising addresses, each write
+     * acknowledged. */
+    cb[0] = (11u << 16) | (to_card ? (1u << 8) | (1u << 6) : (1u << 10) | (1u << 4)) | (1u << 3);
+    cb[1] = to_card ? 0xc0000000u | (uint32_t)start : 0x7e300020u;
+    cb[2] = to_card ? 0x7e300020u : 0xc0000000u | (uint32_t)start;
     cb[3] = bytes;
     cb[4] = cb[5] = 0u;
     __asm__ volatile("dc civac, %0" :: "r"(cb) : "memory");
@@ -172,7 +175,7 @@ static int read_once(uint32_t lba, uint32_t *to, uint32_t blocks) {
     BLKSIZECNT = (blocks << 16) | 512u;
     if (!command(18, g_block_addressed ? lba : lba * 512u, RSP_48 | CHECKED | READ_MULTI)) return 0;
 #ifdef PI3_DISK_DMA
-    if (!wait_int(INT_READ) || !dma_read(to, blocks * 512u)) return 0;
+    if (!wait_int(INT_READ) || !dma_copy(to, blocks * 512u, 0)) return 0;
     blocks = 0;
 #endif
     for (; blocks; --blocks) {
@@ -182,14 +185,92 @@ static int read_once(uint32_t lba, uint32_t *to, uint32_t blocks) {
     return wait_int(INT_DONE);
 }
 
-static void read_blocks(uint32_t lba, uint32_t *to, uint32_t blocks) {
+static int try_read(uint32_t lba, uint32_t *to, uint32_t blocks) {
     for (int tries = 0; tries < 4; ++tries) {
-        if (read_once(lba, to, blocks)) return;
+        if (read_once(lba, to, blocks)) return 1;
         reset_lines();
         (void)command(12, 0, RSP_48BUSY | CHECKED);
         reset_lines();
     }
-    stop("SD card could not be read at block", lba);
+    return 0;
+}
+
+#ifdef PI3_DISK_WRITE
+static int write_once(uint32_t lba, uint32_t *from, uint32_t blocks) {
+    if (!wait_reg(0x24, 3u, 0, 1000)) return 0;
+    BLKSIZECNT = (blocks << 16) | 512u;
+    if (!command(25, g_block_addressed ? lba : lba * 512u, RSP_48 | CHECKED | WRITE_MULTI)) return 0;
+#ifdef PI3_DISK_DMA
+    if (!wait_int(INT_WRITE) || !dma_copy(from, blocks * 512u, 1)) return 0;
+    blocks = 0;
+#endif
+    for (; blocks; --blocks) {
+        if (!wait_int(INT_WRITE)) return 0;
+        for (uint32_t w = 0; w < 128u; ++w) DATA = *from++;
+    }
+    return wait_int(INT_DONE) && wait_reg(0x24, 3u, 0, 1000); /* the card is busy until it has stored them */
+}
+
+static int try_write(uint32_t lba, uint32_t *from, uint32_t blocks) {
+    for (int tries = 0; tries < 4; ++tries) {
+        if (write_once(lba, from, blocks)) return 1;
+        reset_lines();
+        (void)command(12, 0, RSP_48BUSY | CHECKED);
+        reset_lines();
+    }
+    return 0;
+}
+#endif
+
+static unsigned disk_lock; /* one CPU at a time uses the controller */
+
+#ifdef PI3_DISK_CALLS
+/* ---- Calls from the disk driver in macOS (malum-kext/pi3_disk.cpp) ---- */
+
+#define SECTORS    (PI3_DISK_BYTES / 512u)
+#define PIECE      128u /* blocks in one call, at most */
+
+_Static_assert(PI3_DISK_LBA + SECTORS <= 0xffffffffULL, "the card's block numbers have 32 bits");
+
+int sd_disk_call(uint64_t id, uint64_t x[4]) {
+    if (id == PI3_CALL_DISK_INFO) {
+        x[0] = SECTORS;
+#ifdef PI3_DISK_WRITE
+        x[1] = 1u;
+#else
+        x[1] = 0u;
+#endif
+        return 1;
+    }
+    if (id != PI3_CALL_DISK_READ && id != PI3_CALL_DISK_WRITE) return 0;
+    const uint64_t lba = x[1], pa = x[2], count = x[3];
+    x[0] = UINT64_MAX;
+    /* Only blocks of this disk, and only macOS's own memory. */
+    if (count == 0u || count > PIECE || lba >= SECTORS || count > SECTORS - lba) return 1;
+    if ((pa & 63u) || pa < PI3_PHYS_BASE || pa > PI3_PANIC_PA - count * 512u) return 1;
+    int ok = 0;
+    smp_lock(&disk_lock);
+    if (id == PI3_CALL_DISK_READ) {
+        ok = try_read((uint32_t)(PI3_DISK_LBA + lba), (uint32_t *)pa, (uint32_t)count);
+        /* DMA wrote to memory: drop what the cache fetched meanwhile. */
+        for (uint64_t a = pa; a < pa + count * 512u; a += 64u) __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+#ifdef PI3_DISK_WRITE
+    if (id == PI3_CALL_DISK_WRITE) ok = try_write((uint32_t)(PI3_DISK_LBA + lba), (uint32_t *)pa, (uint32_t)count);
+#endif
+    smp_unlock(&disk_lock);
+    if (ok) x[0] = 0u;
+    return 1;
+}
+
+void sd_disk_map(void) {}
+int sd_disk_fault(uint64_t ipa, uint64_t esr) { (void)ipa; (void)esr; return 0; }
+#else
+int sd_disk_call(uint64_t id, uint64_t x[4]) { (void)id; (void)x; return 0; }
+
+static void read_blocks(uint32_t lba, uint32_t *to, uint32_t blocks) {
+    if (!try_read(lba, to, blocks)) stop("SD card could not be read at block", lba);
 }
 
 /* ---- Pager ---- */
@@ -273,15 +354,16 @@ static int disk_fault(uint64_t ipa, uint64_t esr) {
 /* One CPU at a time uses the controller, the frames and the disk's Stage-2 tables. A piece is taken from macOS by
  * flush_chunk(), which waits until no CPU still uses it, before its memory is read over. */
 int sd_disk_fault(uint64_t ipa, uint64_t esr) {
-    static unsigned disk_lock;
     smp_lock(&disk_lock);
     const int handled = disk_fault(ipa, esr);
     smp_unlock(&disk_lock);
     return handled;
 }
+#endif /* PI3_DISK_CALLS */
 
 #else
 void sd_disk_init(void) {}
 void sd_disk_map(void) {}
 int sd_disk_fault(uint64_t ipa, uint64_t esr) { (void)ipa; (void)esr; return 0; }
+int sd_disk_call(uint64_t id, uint64_t x[4]) { (void)id; (void)x; return 0; }
 #endif

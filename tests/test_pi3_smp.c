@@ -37,7 +37,7 @@ static void barrier(unsigned phase) {
     uint64_t start = bcm_ticks();
     for (unsigned i = 0; i < PI3_CPUS; ++i)
         while (__atomic_load_n(&arrived[i], __ATOMIC_ACQUIRE) < phase)
-            CHECK(bcm_ticks() - start < bcm_ticks_in_ms(3000));
+            CHECK(bcm_ticks() - start < bcm_ticks_in_ms(phase == 6 ? 15000 : 3000)); /* 6: test_sharing is long */
 }
 
 static unsigned access_gic(unsigned offset, unsigned write, unsigned value) {
@@ -133,6 +133,111 @@ static void test_pair_store(uint64_t base) {
     CHECK(leaf[0] == tf.x[1] && leaf[1] == tf.x[2] && tf.x[0] == 0xff8 && tf.elr == 0);
 }
 
+/* A guest store of one page-table entry, the way EL1 would make it: a protected page traps, any other does not. */
+static void guest_store(uint64_t pa, uint64_t value) {
+    TrapFrame tf;
+    tf.elr = 0;
+    tf.x[0] = value;
+    CHECK(shadow_mmu_handle_s2_dabt(&tf, 0x1c0004f, pa & 0xfff, (pa & ~0xfffULL) >> 8));
+    if (tf.elr == 0) *(volatile uint64_t *)pa = value;
+    CHECK(*(volatile uint64_t *)pa == value);
+}
+
+static void load_ttbr0(uint64_t base) {
+    TrapFrame tf;
+    tf.elr = 0;
+    tf.x[0] = base;
+    CHECK(shadow_mmu_handle_sysreg(&tf, (3u << 20) | (2u << 10)));
+}
+
+/* What the hardware would find for va in the tables it was given, and what the guest's own tables say, as a 4 KiB leaf. */
+static uint64_t walk_shadow(uint64_t va) {
+    uint64_t table;
+    __asm__ volatile("mrs %0, ttbr0_el1" : "=r"(table));
+    for (int shift = 39; ; shift -= 9) {
+        const uint64_t desc = ((volatile uint64_t *)(table & 0x0000fffffffff000ULL))[(va >> shift) & 511];
+        if (!(desc & 1)) return 0;
+        if (shift == 12) return desc;
+        if ((desc & 3) == 1) {
+            CHECK(shift == 21);
+            return (desc | 3) + (va & 0x1ff000);
+        }
+        table = desc;
+    }
+}
+
+static uint64_t walk_guest(uint64_t root, uint64_t va) {
+    const uint64_t keep = (3ULL << 53) | 0xffc;
+    uint64_t desc = ((volatile uint64_t *)root)[(va >> 36) & 2047];
+    if ((desc & 3) != 3) return 0;
+    desc = ((volatile uint64_t *)(desc & 0x0000ffffffffc000ULL))[(va >> 25) & 2047];
+    if ((desc & 3) == 1) return (desc & keep) | (desc & 0x0000fffffe000000ULL) | (va & 0x1fff000) | 3;
+    if ((desc & 3) != 3) return 0;
+    desc = ((volatile uint64_t *)(desc & 0x0000ffffffffc000ULL))[(va >> 14) & 2047];
+    if ((desc & 3) != 3) return 0;
+    return (desc & keep) | (desc & 0x0000ffffffffc000ULL) | (va & 0x3000) | 3;
+}
+
+/* Address spaces that share level-3 tables, changed at random; the shadow must agree with the guest's tables after
+ * every step, whatever is evicted or shared at the time. Six roots, each with two L2s; six L3s, two for each of three
+ * places in the address space, so that one can also replace the other. */
+#define ROOTS 6u
+#define LEAVES 6u
+static uint64_t sharing_rng = 0x9e3779b97f4a7c15ULL;
+static unsigned rnd(unsigned n) {
+    sharing_rng ^= sharing_rng << 13;
+    sharing_rng ^= sharing_rng >> 7;
+    sharing_rng ^= sharing_rng << 17;
+    return (unsigned)(sharing_rng >> 33) % n;
+}
+
+static void test_sharing(uint64_t base, unsigned steps) {
+    static const uint16_t l1_at[3] = {0, 0, 1}, l2_at[3] = {0, 5, 2047}, low[4] = {0, 1, 64, 127};
+    const uint64_t l1 = base, l2 = l1 + ROOTS * 0x4000, l3 = l2 + 2 * ROOTS * 0x4000;
+    unsigned current = 0, shared_now = 0;
+    for (volatile uint64_t *p = (volatile uint64_t *)base; p < (volatile uint64_t *)(l3 + LEAVES * 0x4000); ++p) *p = 0;
+    for (unsigned r = 0; r < ROOTS; ++r)
+        for (unsigned k = 0; k < 2; ++k) ((volatile uint64_t *)(l1 + r * 0x4000))[k] = (l2 + (2 * r + k) * 0x4000) | 3;
+    load_ttbr0(l1);
+    for (unsigned step = 0; step < steps; ++step) {
+        const unsigned op = rnd(100), r = rnd(ROOTS), t = rnd(LEAVES), at = t % 3;
+        const uint64_t l2_entry = l2 + (2 * r + l1_at[at]) * 0x4000 + l2_at[at] * 8;
+        if (op < 55) {
+            const uint64_t leaf = ((uint64_t)(0x1000 + rnd(0x8000)) << 14) | ((uint64_t)rnd(4) << 53) | 0x403;
+            guest_store(l3 + t * 0x4000 + (rnd(16) * 128 + low[rnd(4)]) * 8, rnd(3) ? leaf : 0);
+        } else if (op < 78) {
+            guest_store(l2_entry, (l3 + t * 0x4000) | 3);
+        } else if (op < 84) {
+            guest_store(l2_entry, rnd(4) ? 0 : ((uint64_t)rnd(16) << 25) | 0x401);
+        } else if (op < 87) {
+            const unsigned k = rnd(2);
+            guest_store(l1 + r * 0x4000 + k * 8, rnd(3) ? (l2 + (2 * r + k) * 0x4000) | 3 : 0);
+        } else if (op < 88) { /* the guest frees this L3 and uses the page for something else, then clears it */
+            for (unsigned i = 0; i < ROOTS; ++i) guest_store(l2 + (2 * i + l1_at[at]) * 0x4000 + l2_at[at] * 8, 0);
+            for (unsigned i = 0; i < 2048; i += 1 + rnd(200)) guest_store(l3 + t * 0x4000 + i * 8, sharing_rng);
+            for (unsigned i = 0; i < 2048; ++i) guest_store(l3 + t * 0x4000 + i * 8, 0);
+        } else {
+            current = r;
+            load_ttbr0(l1 + r * 0x4000);
+        }
+        const unsigned every = step % 256 == 0 ? 1 : 0;
+        for (unsigned p = 0; p < 3; ++p) {
+            const uint64_t place = ((uint64_t)l1_at[p] << 36) | ((uint64_t)l2_at[p] << 25);
+            for (unsigned i = 0; i < 2048; ++i) {
+                if (!every && (i & 127) != 0 && (i & 127) != 1 && (i & 127) != 64 && (i & 127) != 127) continue;
+                for (uint64_t va = place | ((uint64_t)i << 14), n = 0; n < 4; ++n, va += 0x1000)
+                    CHECK(walk_shadow(va) == walk_guest(l1 + current * 0x4000, va));
+            }
+        }
+        unsigned links = 0;
+        for (unsigned i = 0; i < ROOTS; ++i)
+            links += *(volatile uint64_t *)(l2 + (2 * i + l1_at[at]) * 0x4000 + l2_at[at] * 8) == ((l3 + t * 0x4000) | 3);
+        shared_now += links > 1;
+    }
+    CHECK(shared_now > steps / 20); /* the point of the test */
+    load_ttbr0(0x8000000ULL);
+}
+
 static void test_cpu(unsigned cpu) {
     access_gic(0x1000, 1, 3);
     CHECK(access_gic(0x800, 0, 0) == (0x01010101u << cpu));
@@ -174,10 +279,15 @@ static void test_cpu(unsigned cpu) {
     barrier(5);
     if (cpu)
         for (unsigned i = 1; i < 270; ++i) switch_root(base + i * 0x10000ULL, 0);
+    else
+        test_sharing(base + 0x1200000ULL, 12000);
     barrier(6);
     check_translation(0x18000403);
     if (!cpu) test_unchanged_store(base);
     if (!cpu) test_pair_store(base);
+#ifdef SHADOW_POOL_END
+    if (!cpu) CHECK(pi3_stats.evictions > 100);
+#endif
     if (!cpu) uart_puts_raw("SMP PASS\n");
 }
 

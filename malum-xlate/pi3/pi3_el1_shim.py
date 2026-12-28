@@ -20,7 +20,7 @@ import lse_inline  # noqa: E402
 
 PI3_LSE_EL1_VA = 0xFFFFFE0008D88000
 PI3_LSE_EL1_SLOT = 0x4000
-PI3_SIMD_VA = PI3_LSE_EL1_VA + PI3_LSE_EL1_SLOT  # simd_ext.c
+PI3_SIMD_VA = PI3_LSE_EL1_VA + PI3_LSE_EL1_SLOT  # simd_ext.c, lse_fast.S
 PI3_SIMD_SLOT = 0x4000
 EL1_SP0_VECTOR_VA = 0xFFFFFE0009EC8000
 EL1_SP1_VECTOR_VA = 0xFFFFFE0009EC8200
@@ -69,6 +69,10 @@ PI3_LSE_CFLAGS = [
     "-fno-pic",
     "-fno-stack-protector",
 ]
+
+
+# What lse_fast.S reads to find the direct map address of a page.
+LSE_FAST_SYMS = ("flagm_ptov_table", "flagm_real_phys_size", "flagm_gphys_base", "flagm_gvirt_base")
 
 
 def scan_armv8_0_only(blob: bytes, base_va: int, name: str) -> None:
@@ -200,7 +204,7 @@ ASSERT(SIZEOF(.extra) == 0, "lse_el1 must be pure .text/.rodata")
 
 
 def compile_pi3_simd(work: Path) -> tuple[bytes, dict[str, int]]:
-    """simd_ext.c, which the EL0 shim calls for DotProd, RDM and FP16 instructions."""
+    """simd_ext.c, which the EL0 shim calls for DotProd, RDM and FP16 instructions, and lse_fast.S."""
     script = f"""
 MEMORY {{ simd (rx) : ORIGIN = {PI3_SIMD_VA:#x}, LENGTH = {PI3_SIMD_SLOT:#x} }}
 SECTIONS {{
@@ -210,7 +214,8 @@ SECTIONS {{
 }}
 ASSERT(SIZEOF(.extra) == 0, "simd_ext must be pure .text/.rodata")
 """
-    linked = clang_tools.build(work / "simd_ext_pi3", [PI3_DIR / "simd_ext.c"], PI3_LSE_CFLAGS, script)
+    linked = clang_tools.build(work / "simd_ext_pi3", [PI3_DIR / "simd_ext.c", PI3_DIR / "lse_fast.S"], PI3_LSE_CFLAGS, script,
+                               defsyms={name: inj.FLAGM_DEFSYMS[name] for name in LSE_FAST_SYMS})
     code = clang_tools.text_only(linked, "simd_ext")
     if not code or len(code) > PI3_SIMD_SLOT:
         raise RuntimeError(f"simd_ext ({len(code)} B) does not fit in {PI3_SIMD_SLOT:#x} B")
@@ -260,6 +265,26 @@ def ensure_tmpfs_node_limit(kc: bytearray, *, allow_already_patched: bool = Fals
     inj.wr32(kc, va, new)
 
 
+# The kernel divides the timer's ticks within a second by its ticks a microsecond, rounded down. The Pi's 19.2 MHz
+# (62.5 MHz in QEMU) is no whole number, so the last ticks of a second gave more than 999,999 microseconds, and the
+# time until the next second came out negative: APFS then took a folder listing for endless and cut it short.
+# Rounded up, a second's microseconds end early (at 960,000) but never run over.
+USEC_DIVISOR = (
+    0xFFFFFE000A0B15F4,
+    (0x2A0803E9, 0x529BD06B, 0x72A8636B, 0x9BAB7D29, 0xD372FD29),
+    (0x51000509, 0x5288480B, 0x72A001EB, 0x1ACB0929, 0x11000529),
+)
+
+
+def ensure_usec_divisor(kc: bytearray, *, allow_already_patched: bool = False) -> None:
+    va, orig, new = USEC_DIVISOR
+    got = tuple(inj.rd32(kc, va + 4 * i) for i in range(len(orig)))
+    if got != orig and not (allow_already_patched and got == new):
+        raise RuntimeError(f"unexpected clock setup @ {va:#x}: {' '.join(f'{w:#010x}' for w in got)}")
+    for i, word in enumerate(new):
+        inj.wr32(kc, va + 4 * i, word)
+
+
 def main() -> None:
     repo = Path(__file__).resolve().parents[2]
     work_default = repo / "build" / "work"
@@ -277,7 +302,7 @@ def main() -> None:
     shim, syms = compile_pi3_shim(args.work_dir, {"pi3_crypto_exec": lse_syms["pi3_crypto_exec"],
                                                   "pi3_simd_exec": simd_syms["pi3_simd_exec"]}, smp=args.smp)
     cache_code, cache_syms = link_pi3_slot(args.work_dir, "a76_cache", inj.CACHE_VA, inj.CACHE_SLOT, inj.CACHE_DEFSYMS)
-    flagm_defs = {**inj.FLAGM_DEFSYMS, "flagm_fp_regs": syms["flagm_fp_regs"]}
+    flagm_defs = {**inj.FLAGM_DEFSYMS, "flagm_fp_regs": syms["flagm_fp_regs"], "pi3_lse_fast": simd_syms["pi3_lse_fast"]}
     flagm_code, flagm_syms = link_pi3_slot(args.work_dir, "flagm_fast", inj.FLAGM_FAST_VA, inj.FLAGM_FAST_SLOT, flagm_defs)
     gate_defs = {name: va for name, (va, _) in inj.IMAGE4_GATE_CALLEES.items()}
     gate_code, gate_syms = link_pi3_slot(args.work_dir, "image4_gate", inj.IMAGE4_GATE_VA, inj.IMAGE4_GATE_SLOT, gate_defs)
@@ -315,6 +340,7 @@ def main() -> None:
         simd_code + struct.pack("<I", inj.NOP_INSN) * ((PI3_SIMD_SLOT - len(simd_code)) // 4))
     ensure_fleh_saved_state_reads(kc, allow_already_patched=args.reinject)
     ensure_tmpfs_node_limit(kc, allow_already_patched=args.reinject)
+    ensure_usec_divisor(kc, allow_already_patched=args.reinject)
 
     inline_va = (PI3_LSE_EL1_VA + len(lse_code) + 15) & ~15
     inline = lse_inline.install(kc, inj, inline_va, PI3_LSE_EL1_VA + PI3_LSE_EL1_SLOT - 0x200,

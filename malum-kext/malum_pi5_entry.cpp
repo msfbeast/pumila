@@ -27,6 +27,7 @@
 #include "nvme_bcm2712.hpp"
 #include "header_rp1.hpp"
 #include "pcie2_diag_log.hpp"
+#include "pi3_disk.hpp"
 #include "pwrbtn_bcm2712.hpp"
 #include "radio_pins.hpp"
 #include "nvram_controller.hpp"
@@ -164,6 +165,7 @@ extern "C" int malum_pi5_before_find_bsd_root(char *rootName, unsigned int rootN
         int is_pi5 = 0;
         int is_pi3 = 0;
         if (kpi_PE_parse_boot_argn("malum_pi3", &is_pi3, sizeof(is_pi3)) && is_pi3 == 1) {
+            (void)malum::pi3_disk::register_disk();
             const bool ok = malum::display::register_framebuffer_display();
             malum::klog("[MALUM-PI3] display %s\n", ok ? "registered" : "not registered");
             const bool metal = malum::v3d_svc::register_cpu_service();

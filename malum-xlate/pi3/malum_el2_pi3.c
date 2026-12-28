@@ -276,7 +276,9 @@ void el2_handle_sync(TrapFrame *tf) {
                         op == 0x84000008ULL || op == 0x84000009ULL) ? 0 : UINT64_MAX;
         } else
 #endif
-        if (fid == 0x84000000ULL) {
+        if (sd_disk_call(fid, tf->x)) {
+            /* answered */
+        } else if (fid == 0x84000000ULL) {
             tf->x[0] = 0x00010001ULL;
         } else if (fid == 0x84000008ULL || fid == 0x84000009ULL) {
             bcm_screen_alert();

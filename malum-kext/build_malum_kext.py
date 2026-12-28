@@ -99,6 +99,7 @@ SOURCES = [
     "usb_storage_rp1.cpp",
     "xhci_rp1.cpp",
     "usb_dwc2.cpp",
+    "pi3_disk.cpp",
     "sdio_bcm2712.cpp",
     "wifi_bcm43455.cpp",
     "bluetooth_cyw43455.cpp",
@@ -153,6 +154,7 @@ SPEED_OPT_SOURCES: frozenset[str] = frozenset({
 
 COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
     "usb_dwc2.cpp",
+    "pi3_disk.cpp",
     "vc_mailbox.cpp",
     "hdmi_ddc.cpp",
     "fan_pi5.cpp",
@@ -212,6 +214,7 @@ COMPACT_OPT_SOURCES: frozenset[str] = frozenset({
 # Code linked into RX2 instead of RX. Not for files with .text.malum_hooks or the trap census: the EL1 shim and
 # apple_usb_patches.py only accept addresses in RX.
 FAR_TEXT_SOURCES: tuple[str, ...] = (
+    "pi3_disk.cpp",
     "sdio_bcm2712.cpp",
     "wifi_bcm43455.cpp",
     "bluetooth_cyw43455.cpp",
