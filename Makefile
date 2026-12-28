@@ -29,6 +29,7 @@ test:
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_crypto.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_simd.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_sd.py -v
+	$(PYTHON) -m unittest discover -s tests -p test_pi3_desktop_cache.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_smp.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_lse_inline.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_display.py -v

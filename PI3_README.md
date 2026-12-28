@@ -260,3 +260,24 @@ not confirmed completions. `no_leaf` counts samples without a valid guest L3 lea
 PC, PAR, roots and guest and shadow PTEs. EL2 compares the 16 KiB guest mapping with all four 4 KiB shadow
 entries under the translation lock. This snapshot can postdate the original translation attempt. The first
 inconsistency freezes the sample, sets `mismatches` and counts a hard fault. No access bits are forced.
+
+### Desktop storage experiment (12 GiB target)
+
+The first stage takes a prepared 27.2.1 desktop disk and its matching decrypted SystemOS cryptex.
+On an APFS Mac with Python 3.11+, supply trusted local inputs and a new output path on the same
+volume. Keep the inputs detached. The script needs permission to attach and mount disk images.
+
+```sh
+python3 malum-xlate/pi3/desktop_cache.py build/lite/base.img build/lite/cryptex.dmg build/lite/compressed.img
+```
+
+The tool clones the desktop, mounts only the clone's Preboot volume writable and verifies each
+cache file by mode, logical size and SHA-256 before publishing the result. It uses ditto across
+volumes and copies the compressed linkedit fork and header from the cryptex. The JSON on stdout
+records the verified entries. If a build fails, check the reported staging directory for live
+mounts before cleanup. Keep Apple images and their contents local.
+
+A host rebuild reduced Preboot from 7,419 to 3,020 MiB. All 84 cache files matched after remount.
+The disk still has its original 32 GiB geometry and about 17.92 GiB of allocated space in the main
+APFS container. Guest boot with compressed caches, further trimming, APFS resizing, GPT reconstruction
+and QEMU validation remain open. Do not truncate the file or flash this checkpoint.
