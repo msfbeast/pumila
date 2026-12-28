@@ -29,3 +29,19 @@ Source: the cache-compressed checkpoint, `work.img`. `base.img` is still bit for
 A real Pi 3, and GPU rendering (off). The scripts in this folder are the ones used, tidied up; an image rebuilt with them
 passed `verify.py`, but only the image above was booted. The lists of removed and compressed files are written to
 `build/lite/work/`.
+
+# Card image: results, 28 Dec 2026 (QEMU only; no card written, no board)
+
+`build/lite/pi3-desktop-card.img`, 13,157,531,648 bytes, SHA-256
+`9a578ea0a4b0412da0e83e3edfbc619fd51670007a2bd254d0d0ddcc93ef23ca`. It holds `macos12-c.img` unchanged. After the boots
+below only `README.txt` on its FAT32 partition was replaced; the other nine files there were compared by SHA-256.
+
+| Check | Result |
+|---|---|
+| Layout | MBR, FAT32 at block 8192 (`fsck_msdos` clean), desktop at block 532480 with a valid GPT |
+| Four cores, `config4.txt` | menu bar after about 11 minutes, wallpaper after 14; Calculator opens by mouse; 0 faults |
+| One core, `config.txt` | Dock and menu bar after about 14 minutes, wallpaper after 25; 0 faults |
+| Writes, on a copy with a serial console and the earlier kernel | after saving a file and a shutdown: nothing changed outside the desktop's part, `fsck_apfs` OK |
+
+Found on the way: with the console on the screen, the boot text kept drawing over the desktop. The display driver now
+turns it off at the first frame.
