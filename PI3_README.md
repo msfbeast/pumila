@@ -279,5 +279,17 @@ mounts before cleanup. Keep Apple images and their contents local.
 
 A host rebuild reduced Preboot from 7,419 to 3,020 MiB. All 84 cache files matched after remount.
 The disk still has its original 32 GiB geometry and about 17.92 GiB of allocated space in the main
-APFS container. Guest boot with compressed caches, further trimming, APFS resizing, GPT reconstruction
-and QEMU validation remain open. Do not truncate the file or flash this checkpoint.
+APFS container. Do not truncate the file or flash this checkpoint.
+
+`malum-xlate/pi3/desktop_image/` does the rest, with the checkpoint as `build/lite/work.img` and the untouched
+original as `build/lite/base.img`. Both are only read:
+
+```sh
+sh malum-xlate/pi3/desktop_image/make.sh macos12                          # -> build/lite/macos12.img
+python3 malum-xlate/pi3/desktop_image/verify.py build/lite/macos12.img    # against the original, file by file
+```
+
+`rules.py` names what is left out (about 9.6 GB: languages, AI models, Siri, firmware and graphics for other Macs, apps
+that were already off). `trim.py` removes it from a clone and compresses what stays, and `shrink.py` resizes the
+container and writes a new 12 GiB disk around it. `qemu.py` boots an image and drives it; `RESULTS.md` there has the
+checks of 28 Dec 2026. The wallpaper needs `RawCamera.bundle` and `Library/Video`, so those stay.
