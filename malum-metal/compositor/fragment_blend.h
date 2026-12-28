@@ -3,13 +3,14 @@
 
 /* The generic fragment descriptor and the compiled fragment name encode
  * the same operation. Keep the two forms together. */
-enum { RV_BF_NONE, RV_BF_VCM, RV_BF_SDFU, RV_BF_CDG, RV_BF_DRK, RV_BF_ADC, RV_BF_PLUSD };
+enum { RV_BF_NONE, RV_BF_VCM, RV_BF_SDFU, RV_BF_CDG, RV_BF_DRK, RV_BF_ADC, RV_BF_PLUSD, RV_BF_COL };
 static const struct {
     char token[5];
     uint8_t function;
 } fragment_blends[] = {
     [RV_BF_VCM] = {"Bvcm", 43}, [RV_BF_SDFU] = {"Bdfu", 58}, [RV_BF_CDG] = {"Bcdg", 32},
     [RV_BF_DRK] = {"Bdrk", 30}, [RV_BF_ADC] = {"Badc", 61},  [RV_BF_PLUSD] = {"Bpld", 26},
+    [RV_BF_COL] = {"Bcol", 56}, /* only the CPU draws it */
 };
 
 static inline int fragment_blend_code(unsigned code) {

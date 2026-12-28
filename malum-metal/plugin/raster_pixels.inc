@@ -169,6 +169,7 @@ typedef struct {
     MalumBrimStyle brimStyle;              /* threshold and offset: of all three */
     uint32_t brimJump;
     float brimGain; /* edr_scale (fragment buffer 6, half) */
+    const MalumGlass *glass; /* RV_FS_GLASS and RV_FS_GLASS_TEX without a GPU (cpu/glass.h) */
     uint64_t pixels;
 } RvRaster;
 

@@ -112,6 +112,63 @@ static int rv_cpu_cs_run_blur(const char *fn, MalumV3DTexture *src, MalumV3DText
     return 1;
 }
 
+/* One level of a texture for the CPU's blurs. NO: no such level, or a format they do not read. */
+static BOOL rv_blur_image(MalumV3DTexture *t, NSUInteger level, MalumBlurImage *image) {
+    uint8_t *base;
+    NSUInteger pitch, w, h;
+    const NSUInteger pf = t ? t->_pixelFormat : 0;
+    if ((pf != 80u && pf != 81u && pf != 115u) || t->_rvKind != RV_TEX_2D || !malum_tex_level(t, level, &base, &pitch, &w, &h))
+        return NO;
+    const MalumV3DTexture *root = rv_tex_root(t);
+    const NSUInteger all = root->_allocationBytes ? root->_allocationBytes : root->_bytesLen;
+    const NSUInteger at = t->_rvViewBaseOff + (level ? t->_rvLvlOff[level] : 0);
+    if (at >= all) return NO;
+    *image = (MalumBlurImage){base, all - at, pitch, (int)w, (int)h, pf == 115u};
+    return malum_blur_fits(image);
+}
+
+/* What a glass panel or a blurred material shows of the pixels behind it: the capture and its smaller copies. */
+static int rv_cpu_cs_run_backdrop(const char *fn, MalumV3DTexture *src, MalumV3DTexture *dst, const uint8_t *u,
+                                  NSUInteger ul, NSUInteger width, NSUInteger height) {
+    MalumBlurImage from, to, copy = {0};
+    if (!src || !dst || !src->_contents || !dst->_contents || dst->_ioLockOpts == 1u) return 0;
+    rv_tex_sync_for_cpu(src);
+    rv_tex_sync_for_cpu(dst);
+    int done = 0;
+    if (!strcmp(fn, "Kbds_TimgXh_Isrc") || !strcmp(fn, "Kbds_TimgXhu_Isrc")) {
+        MalumCapture c;
+        done = src->_contents != dst->_contents && malum_capture_parse(&c, u, ul) && rv_blur_image(src, 0, &from) &&
+               rv_blur_image(dst, 0, &to) && malum_capture_run(&c, &from, &to, (uint8_t *)to.base, width, height);
+    } else {
+        MalumPyramid p;
+        done = malum_pyramid_parse(&p, fn, u, ul) && (src->_contents != dst->_contents || !p.base) &&
+               rv_blur_image(src, (NSUInteger)p.from, &from) && rv_blur_image(dst, (NSUInteger)p.level, &to) &&
+               (!p.copy || rv_blur_image(dst, (NSUInteger)p.level - 1, &copy)) &&
+               malum_pyramid_run(&p, &from, &copy, (uint8_t *)copy.base, &to, (uint8_t *)to.base);
+    }
+    if (done) rv_tex_mark_cpu_wrote(dst);
+    return done;
+}
+
+/* An integral image for Metal Performance Shaders. Its sampler reads whole pixels at whole-numbered positions. */
+static int rv_cpu_cs_run_sums(const char *fn, MalumV3DTexture *src, MalumV3DTexture *dst,
+                              MalumV3DSamplerState *sampler, const uint8_t *u, NSUInteger ul, NSUInteger lines) {
+    if (!src || !dst || !src->_contents || !dst->_contents || src->_contents == dst->_contents ||
+        src->_rvSwizzle || src->_rvKind != RV_TEX_2D || dst->_rvKind != RV_TEX_2D || dst->_ioLockOpts == 1u ||
+        !sampler || sampler->_rvMinLinear || sampler->_rvMagLinear || sampler->_rvNormalized ||
+        sampler->_rvAddrS != sampler->_rvAddrT || (sampler->_rvAddrS != 0 && sampler->_rvAddrS != 4))
+        return 0;
+    rv_tex_sync_for_cpu(src);
+    rv_tex_sync_for_cpu(dst);
+    const MalumSumImage from = {src->_contents, src->_bytesLen, src->_pitch,
+                                src->_pixelFormat, src->_width, src->_height};
+    const MalumSumImage to = {dst->_contents, dst->_bytesLen, dst->_pitch,
+                              dst->_pixelFormat, dst->_width, dst->_height};
+    if (!malum_sum_run(fn, &from, &to, u, ul, lines, sampler->_rvAddrS == 4)) return 0;
+    rv_tex_mark_cpu_wrote(dst);
+    return 1;
+}
+
 @implementation MalumV3DComputeCommandEncoder
 MALUM_COMMAND_ERRORS("compute command encoder")
 - (void)rvUnsupported:(const char *)m {
@@ -700,6 +757,28 @@ fail:
                 rv_cs_mark(t0->_contents, rv_gpu_clear(t0, 0.0f, 0.0f, 0.0f, 0.0f) ? 0 : 1);
                 return;
             }
+            MalumV3DSamplerState *const sampler = _boundSamps[0];
+            if (malum_cpu_only() && t0 && !rv_cs_dirty(t0->_contents) &&
+                rv_cpu_cs_run_sums(cfn, t0, t1, sampler, u, ul, grid.width * tg.width)) {
+                rv_cs_mark(t1->_contents, 0);
+                return;
+            }
+            if (_pso->_rvForeign) {
+                static int sForeign = 0;
+                if (sForeign++ < 40) {
+                    char m[320];
+                    snprintf(m, sizeof(m),
+                             "compute kernel %s is not run without a GPU: src %lux%lu pf %lu, dst %lux%lu pf %lu, "
+                             "sampler %d%d%d%d, %lu bytes",
+                             cfn, t0 ? t0->_width : 0ul, t0 ? t0->_height : 0ul, t0 ? t0->_pixelFormat : 0ul,
+                             t1 ? t1->_width : 0ul, t1 ? t1->_height : 0ul, t1 ? t1->_pixelFormat : 0ul,
+                             sampler ? sampler->_rvMinLinear : -1,
+                             sampler ? sampler->_rvMagLinear : -1,
+                             sampler ? sampler->_rvNormalized : -1,
+                             sampler ? sampler->_rvAddrS : -1, (unsigned long)ul);
+                    malum_public_log(m);
+                }
+            }
             /* a dirty source (from a kernel we could not run) keeps the output dirty; the hand
              * kernels read stored channels, so a swizzled source is not run by them (logged) */
             if (t0 && (t0->_rvSwizzle || t0->_rvKind != RV_TEX_2D || (t1 && t1->_rvKind != RV_TEX_2D))) {
@@ -709,7 +788,11 @@ fail:
                         "WindowServer compute kernel on a swizzled or not 2D texture without its "
                         "AIR pipeline: not run (the hand kernels read 2D stored channels)");
             } else if (t0 && !rv_cs_dirty(t0->_contents)) {
-                if (malum_has_prefix(cfn, "variable_blur_downsample_compute") ||
+                if (malum_cpu_only() &&
+                    (malum_has_prefix(cfn, "variable_blur_") || !strcmp(cfn, "Kbds_TimgXh_Isrc") ||
+                     !strcmp(cfn, "Kbds_TimgXhu_Isrc"))) {
+                    done = rv_cpu_cs_run_backdrop(cfn, t0, t1, u, ul, grid.width * tg.width, grid.height * tg.height);
+                } else if (malum_has_prefix(cfn, "variable_blur_downsample_compute") ||
                     !strcmp(cfn, "variable_blur_copy_base_mip_compute")) {
                     /* Variable-blur pyramid kernels run natively on V3D via _pso->_mfcs above;
                      * never silently no-op or fall back to CPU blur if AIR compute is disabled. */

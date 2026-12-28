@@ -40,6 +40,10 @@ static void rv_sdf_image(float u, float v, const float *A, float o[4]) {
 static float rv_rect_field(float u, float v) {
     return __builtin_fmaxf(__builtin_fabsf(u), __builtin_fabsf(v)) - 1.0f;
 }
+/* The fields a rim follows: RV_IN_REF or RV_IN_SCF. */
+static float rv_rim_field(const RvRaster *R, float u, float v) {
+    return R->qcIn0 == RV_IN_SCF ? malum_supercircle_field(u, v, R->stArg[0]) : rv_rect_field(u, v);
+}
 
 /* UberShader::sdf_rim(field d, colour, w = union.x, soft = union.y != 0): coverage of the band 0 <= d <= w,
  * anti-aliased with fw = fwidth(d); soft rims fade across the band with the erf polynomial of
@@ -127,6 +131,10 @@ static inline uint32_t rv_sample(const RvTex *t, float u, float v);
 static void rv_sdf_sample(const RvRaster *R, float u, float v, float sd[4]) {
     if (R->qcIn0 == RV_IN_RSD) {
         rv_sdf_image(u, v, R->stArg[0], sd);
+        return;
+    }
+    if (R->qcIn0 == RV_IN_SCD || R->qcIn0 == RV_IN_USD) {
+        malum_shape(R->qcIn0 == RV_IN_SCD ? MALUM_SHAPE_ROUND : MALUM_SHAPE_CORNERS, R->stArg[0], u, v, sd);
         return;
     }
     float t[4];
@@ -423,6 +431,12 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
         rv_sdf_image(u, v, R->stArg[stage & 1], o);
         return rv_cov_bgra(rv_satf(0.5f - o[0]));
     }
+    case RV_IN_SCD:
+    case RV_IN_USD: {
+        float o[4];
+        malum_shape(in == RV_IN_SCD ? MALUM_SHAPE_ROUND : MALUM_SHAPE_CORNERS, R->stArg[stage & 1], u, v, o);
+        return rv_cov_bgra(rv_satf(0.5f - o[0]));
+    }
     case RV_IN_RRRG: {
         /* two-channel (luminance, alpha) texture: .rrrg */
         uint32_t c = hasT ? rv_sample(t, u, v) : 0xffffffffu;
@@ -483,6 +497,7 @@ static inline uint32_t rv_qc_input(const RvRaster *R, int in, const RvTex *t, in
         return rv_cov_bgra(rv_edge_cov(1.0f - r, p));
     }
     case RV_IN_SUP:
+    case RV_IN_SCF:
         return rv_cov_bgra(malum_supercircle(u, v, pu, pv, R->stArg[stage & 1]));
     case RV_IN_SQR: {
         float au = u < 0.0f ? -u : u, av = v < 0.0f ? -v : v;
@@ -514,4 +529,24 @@ static void fragment_input(const RvRaster *r, int slot, float u, float v, float 
         out[2] = (c & 255) / 255.0f;
         out[3] = (c >> 24) / 255.0f;
     }
+}
+
+/* A glass panel whose shape is texture 1 (glass_background_cr_lph). */
+static int rv_glass_textured(const RvRaster *R, float u, float v, float s, float t, float dsx, float dtx, float dsy,
+                             float dty, float out[4]) {
+    const MalumGlass *g = R->glass;
+    float sdf[4], a[4], b[4], outer[2] = {0}, inner[2] = {0};
+    rv_sample_h4(&R->t1, s, t, sdf);
+    rv_sample_h4(&R->t1, s + dsx, t + dtx, a);
+    rv_sample_h4(&R->t1, s + dsy, t + dty, b);
+    const float width = __builtin_fabsf(a[0] - sdf[0]) + __builtin_fabsf(b[0] - sdf[0]);
+    rv_sample_h4(&R->t1, s + g->shift[0], t + g->shift[1], a);
+    outer[0] = a[0];
+    outer[1] = a[3];
+    if (g->value[49] > 0) {
+        rv_sample_h4(&R->t1, s + g->pair46[0], t + g->pair46[1], b);
+        inner[0] = b[0];
+        inner[1] = b[3];
+    }
+    return malum_glass_pixel(g, sdf, width, outer, inner, u, v, out);
 }

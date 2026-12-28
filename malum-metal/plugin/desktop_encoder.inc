@@ -264,6 +264,20 @@ static int rv_brim_setup(const MalumV3DRenderCommandEncoder *e, RvRaster *R, con
     return 1;
 }
 
+/* RV_FS_GLASS*: the uniforms and the levels of the picture behind the panel. 0: drawn with the plain tint. */
+static int rv_glass_setup(const MalumV3DRenderCommandEncoder *e, MalumGlass *g, int sdf, MalumV3DTexture *behind) {
+    NSUInteger length = 0, extLength = 0, gainLength = 0;
+    const uint8_t *u = rv_enc_fbuf(e, 1, &length), *ext = rv_enc_fbuf(e, 9, &extLength);
+    const uint8_t *gain = rv_enc_fbuf(e, 6, &gainLength);
+    if (!behind || rv_cs_dirty(behind->_contents) || !malum_glass_parse(g, sdf, u, length, ext, extLength)) return 0;
+    if (gain && gainLength >= 2) g->gain = malum_brim_half(gain);
+    if (!(g->gain >= 0 && g->gain < 16)) return 0;
+    rv_tex_sync_for_cpu(behind);
+    while (g->levels < MALUM_GLASS_LEVELS && rv_blur_image(behind, (NSUInteger)g->levels, &g->behind[g->levels]))
+        ++g->levels;
+    return g->levels > 0;
+}
+
 /* Execute one WindowServer draw exactly on the CPU. Returns NO only when the pipeline is not
  * understood at all (then the legacy heuristic compositor handles it). */
 - (BOOL)_rvDraw:(NSUInteger)pt
@@ -770,6 +784,7 @@ static int rv_brim_setup(const MalumV3DRenderCommandEncoder *e, RvRaster *R, con
 
     /* ---- raster state ---- */
     RvRaster R;
+    MalumGlass glass;
     memset(&R, 0, sizeof(R));
     R.dst = (uint8_t *)_colorTex->_contents;
     R.dstPitch = _colorTex->_pitch;
@@ -1042,6 +1057,7 @@ static int rv_brim_setup(const MalumV3DRenderCommandEncoder *e, RvRaster *R, con
         if (fc && fcl >= 40) {
             int tfn = fc[33], bfn = fc[34], nimg = fc[36];
             int blend = fragment_blend_code(bfn);
+            if (blend == RV_BF_COL && !malum_cpu_only()) blend = RV_BF_NONE;
             int okBlend = bfn <= 11 || bfn == 0x3f || blend != RV_BF_NONE;
             for (int k = 0; k < 2; ++k)
                 memcpy(cops[k], fc + 16 * k + 4, 6);
@@ -1052,7 +1068,7 @@ static int rv_brim_setup(const MalumV3DRenderCommandEncoder *e, RvRaster *R, con
             int in0 = -1, in1 = -1;
             for (int k = 0; k < 2; ++k) {
                 const int input = rv_input_for_function(fc[k * 16]);
-                const int m = input == RV_IN_NONE ? -1 : input;
+                const int m = input == RV_IN_NONE || (RV_IN_CPU_ONLY(input) && !malum_cpu_only()) ? -1 : input;
                 if (k == 0)
                     in0 = m;
                 else
@@ -1226,11 +1242,12 @@ static int rv_brim_setup(const MalumV3DRenderCommandEncoder *e, RvRaster *R, con
      * texture) that is either written raw into an RGBA16Float target (SDF build passes, optionally
      * merged with sdf_union) or turned into glass rim highlights (dkf). */
     if (R.fs == RV_FS_QC && R.qcOp == RV_OP_IMG) {
-        int sdfIn = (R.qcIn0 == RV_IN_RSD || R.qcIn0 == RV_IN_DFR || R.qcIn0 == RV_IN_DFA);
+        int sdfIn = (R.qcIn0 == RV_IN_RSD || R.qcIn0 == RV_IN_SCD || R.qcIn0 == RV_IN_USD || R.qcIn0 == RV_IN_DFR ||
+                     R.qcIn0 == RV_IN_DFA);
         int srcF = (R.qcIn0 == RV_IN_SRC && tex0 && tex0->_pixelFormat == 115u);
         if ((R.texFn == RV_TF_DKF || R.texFn == RV_TF_DFF) && (sdfIn || srcF)) {
             R.sdfPath = 1;
-        } else if (R.texFn == RV_TF_RIM && (R.qcIn0 == RV_IN_REF || sdfIn || srcF)) {
+        } else if (R.texFn == RV_TF_RIM && (R.qcIn0 == RV_IN_REF || R.qcIn0 == RV_IN_SCF || sdfIn || srcF)) {
             R.sdfPath = 1;
         } else if (R.texFn == RV_TF_NONE && R.dstPf == 115u && (sdfIn || (srcF && pso->_rvFloatOut)) &&
                    !R.plusD &&
@@ -1525,6 +1542,8 @@ static int rv_brim_setup(const MalumV3DRenderCommandEncoder *e, RvRaster *R, con
             rv_note_skip(pso, "(brim)", _colorTex->_width, _colorTex->_height);
             return YES;
         }
+    } else if (R.fs == RV_FS_GLASS && malum_cpu_only() && rv_glass_setup(self, &glass, 1, tex0)) {
+        R.glass = &glass;
     } else if (R.fs == RV_FS_GLASS_TEX) {
         R.hasT1 = rv_tex_from(&R.t1, tex1, _fragSamp[s1Slot]);
         if (!R.hasT1) {
@@ -1583,6 +1602,7 @@ static int rv_brim_setup(const MalumV3DRenderCommandEncoder *e, RvRaster *R, con
             memcpy(&mlc, ge + 16, 4);
             if (rv_isfinite(mlc) && mlc > 0.0f && mlc < 16.0f) R.glassMlc = mlc;
         }
+        if (malum_cpu_only() && R.t1.pf == 115u && rv_glass_setup(self, &glass, 0, tex0)) R.glass = &glass;
         if (rv_trace_on())
             RV_LOG("  glass-tex cmOk=%d op=%g mlc=%g cm=[%g %g %g %g|%g %g %g %g|%g %g %g %g]", R.glassCmOk,
                    R.glassOp, R.glassMlc, R.glassCm[0], R.glassCm[1], R.glassCm[2], R.glassCm[3],

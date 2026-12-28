@@ -404,7 +404,7 @@ static int rv_qc_frag_grammar(const char *fn, int *hasT, int *blend) {
             /* vertex-layout modifier (e.g. "Lln" in "TcmaLlnXhfc") */
         } else if (q[0] == 'B' && len == 4 && !*blend) {
             *blend = fragment_blend_token(q);
-            if (!*blend || (first && *blend == RV_BF_SDFU)) return 0;
+            if (!*blend || (first && *blend == RV_BF_SDFU) || (*blend == RV_BF_COL && !malum_cpu_only())) return 0;
         } else if (q[0] == 'X' && len >= 2) {
             sawX = 1;
             if (q[1] == 'g') generic = 1;
@@ -537,7 +537,7 @@ static void malum_rv_classify(MalumV3DRenderPipelineState *pso) {
                      * image's colour program: _rvDraw takes it from the function constants (videocolor) */
                     int modOk = (k >= 3) && (k == 3 || (r[3] >= 'A' && r[3] <= 'Z'));
                     if (modOk) code = rv_input_for_name(r);
-                    if (code == RV_IN_NONE) bad = 1;
+                    if (code == RV_IN_NONE || (RV_IN_CPU_ONLY(code) && !malum_cpu_only())) bad = 1;
                     if (nIn < 2) ins[nIn] = code;
                     if (nIn < 2 && k >= 6 && malum_has_prefix(r + 3, "Fmb"))
                         pso->_rvMipFour |= (uint8_t)(1u << nIn);

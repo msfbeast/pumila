@@ -70,3 +70,35 @@ static inline void malum_shadow_half_row(const MalumAlphaRow *shade, const uint8
         vst1_u8(dst, vreinterpret_u8_u16(out));
     }
 }
+
+// QuartzCore's blend "col" (function 56): the source's hue and saturation with the destination's luminosity.
+static inline uint32_t malum_color_blend(uint32_t source, uint32_t under) {
+    const float sa = (float)(source >> 24) / 255, da = (float)(under >> 24) / 255;
+    if (sa <= 0) return under;
+    float s[3], d[3], c[3], luma = 0, own = 0, low, high;
+    static const float kLuma[3] = {.109985f, .589844f, .300049f}; // blue, green, red
+    for (int k = 0; k < 3; ++k) {
+        s[k] = (float)((source >> 8 * k) & 255) / 255;
+        d[k] = (float)((under >> 8 * k) & 255) / 255;
+        c[k] = s[k] / sa;
+        own += kLuma[k] * c[k];
+        luma += da > 0 ? kLuma[k] * d[k] / da : 0;
+    }
+    for (int k = 0; k < 3; ++k)
+        c[k] += luma - own;
+    low = c[0] < c[1] ? c[0] : c[1];
+    low = low < c[2] ? low : c[2];
+    high = c[0] > c[1] ? c[0] : c[1];
+    high = high > c[2] ? high : c[2];
+    if (low < 0 || high > 1) {
+        const float room = luma < own ? luma - low : high - luma, part = luma < own ? luma : 1 - luma;
+        for (int k = 0; k < 3; ++k)
+            c[k] = luma + (c[k] - luma) * part / (room > 1e-4f ? room : 1e-4f);
+    }
+    uint32_t out = 0;
+    for (int k = 0; k < 4; ++k) {
+        const float v = k == 3 ? sa + da - sa * da : s[k] * (1 - da) + d[k] * (1 - sa) + c[k] * sa * da;
+        out |= (uint32_t)(v <= 0 ? 0 : v >= 1 ? 255 : v * 255 + .5f) << 8 * k;
+    }
+    return out;
+}

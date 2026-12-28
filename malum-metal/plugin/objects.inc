@@ -473,6 +473,7 @@ struct RvFcVal {
     void *_mfcs;              /* struct mfcs_pipeline: kernel translated from the function's AIR */
     NSString *_rvLabel;       /* the descriptor's label */
     NSUInteger _rvMaxThreads; /* the descriptor's maxTotalThreadsPerThreadgroup, 0 = none */
+    BOOL _rvForeign; /* WindowServer without a GPU: a framework's kernel, run by name or not at all */
 }
 - (id)device;
 - (NSUInteger)maxTotalThreadsPerThreadgroup;

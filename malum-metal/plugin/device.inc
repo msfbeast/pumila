@@ -1321,6 +1321,14 @@ static id rv_new_air_compute_pipeline(MalumV3DMTLDevice *dev, id fn, id desc, NS
                  object_getClassName(fn));
     } else if (!linked_ok) {
         snprintf(msg, sizeof(msg), "compute pipeline %s: %s", name, lwhy);
+    } else if (malum_cpu_only() && gDev.isWindowServer) {
+        /* Metal Performance Shaders aborts WindowServer if it gets no pipeline. A kernel that no CPU path knows is
+         * not run, and its output marked, as for QuartzCore's. */
+        MalumV3DComputePipelineState *pso = [[MalumV3DComputePipelineState alloc] init];
+        pso->_device = dev;
+        pso->_fnName = [nm retain];
+        pso->_rvForeign = YES;
+        return pso;
     } else if (!mfcs_init(gDev.conn)) {
         snprintf(msg, sizeof(msg), "compute pipeline %s: V3D compute back end unavailable", name);
     } else {

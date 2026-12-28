@@ -117,6 +117,9 @@ extern uint32_t IOSurfaceGetPixelFormat(void *buffer);
 #include "cpu/blend.h"
 #include "cpu/brim.h"
 #include "cpu/clear.h"
+#include "cpu/glass.h"
+#include "cpu/rows.h"
+#include "cpu/sums.h"
 #include "cpu/supercircle.h"
 #include "vblur_window.h"
 

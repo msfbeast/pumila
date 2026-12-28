@@ -21,6 +21,9 @@ WORK = full.PROJECT / "build/graphics/cpu"
 BUNDLE = full.PROJECT / "build/malum-metal-cpu" / (full.NAME + ".bundle")
 VARIABLES = ("mf_iokit_seq_cache", "mf_iokit_wait_room")
 BACKEND = ("_mf_", "_mfcs_", "_mfrp_", "_mfws_")
+# These two wait for jobs and return 0 if one failed. There are none here, so nothing failed: with 0,
+# WindowServer took each frame for a GPU failure and drew it again from scratch, without end.
+NOTHING_FAILED = ("_mfrp_finish", "_mfws_fold_finish")
 STRING_H = """#pragma once
 #include <stddef.h>
 void *memcpy(void *dst, const void *src, size_t n);
@@ -35,11 +38,11 @@ def output(*cmd) -> str:
 
 
 def back_end(device: Path) -> Path:
-    """The GPU functions the plug-in calls, each returning 0: false, NULL, no job."""
+    """The GPU functions the plug-in calls, each returning 0 (false, NULL, no job) but for NOTHING_FAILED."""
     names = [w for w in output("nm", "-u", device).split() if w.startswith(BACKEND)]
     source = WORK / "no_gpu.c"
     source.write_text("".join(
-        f"_Bool {n[1:]};\n" if n[1:] in VARIABLES else f"unsigned long {n[1:]}(void) {{ return 0; }}\n"
+        f"_Bool {n[1:]};\n" if n[1:] in VARIABLES else f"unsigned long {n[1:]}(void) {{ return {int(n in NOTHING_FAILED)}; }}\n"
         for n in sorted(names)))
     obj = WORK / "no_gpu.o"
     subprocess.run([full.CLANG, "-target", "arm64-apple-macos15.0", "-mcpu=cortex-a53", "-O2", "-fno-builtin",

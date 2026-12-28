@@ -43,6 +43,19 @@ static int rv_half_image_row(const RvRaster *R, uint8_t *dst, int n, float u, fl
     return 1;
 }
 
+/* One colour, copied or source-over: backgrounds, and the fade of a whole screen. */
+static int rv_half_color_row(const RvRaster *R, uint8_t *dst, int n, const float color[4]) {
+    if (R->fs != RV_FS_COLOR || !rv_half_target(R)) return 0;
+    __fp16 row[64][4];
+    const int filled = n < 64 ? n : 64;
+    for (int i = 0; i < filled; ++i)
+        for (int c = 0; c < 4; ++c)
+            row[i][c] = (__fp16)color[c];
+    for (int i = 0; i < n; i += 64)
+        malum_blend_half_row((const uint8_t *)row, dst + (size_t)i * 8u, (size_t)(n - i < 64 ? n - i : 64), R->blendOn);
+    return 1;
+}
+
 /* The shadow around a window: colour * t0.a * (1 - t1.a), t0 stretched and t1 one texel per pixel. */
 static int rv_half_shadow_row(const RvRaster *R, uint8_t *dst, int n, const RvVert *at, const float color[4],
                               float du0, float dv0, float du1, float dv1) {
@@ -280,11 +293,11 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
             for (int i = 0; i < n; ++i, u0 += du0x, v0 += dv0x) {
                 int px = px0 + i;
                 float sd[4];
-                if (R->texFn == RV_TF_RIM && R->qcIn0 == RV_IN_REF) {
+                if (R->texFn == RV_TF_RIM && (R->qcIn0 == RV_IN_REF || R->qcIn0 == RV_IN_SCF)) {
                     /* fwidth by forward differences along the pixel axes */
-                    float d = rv_rect_field(u0, v0);
-                    float dx = rv_rect_field(u0 + du0x, v0 + dv0x) - d;
-                    float dy = rv_rect_field(u0 + du0y, v0 + dv0y) - d;
+                    float d = rv_rim_field(R, u0, v0);
+                    float dx = rv_rim_field(R, u0 + du0x, v0 + dv0x) - d;
+                    float dy = rv_rim_field(R, u0 + du0y, v0 + dv0y) - d;
                     float cov =
                         rv_sdf_rim(d, __builtin_fabsf(dx) + __builtin_fabsf(dy), R->hk[0], R->hk[1] != 0.0f);
                     if (cov <= 0.0f) continue;
@@ -411,6 +424,7 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
         if (constColor) {
             const RvVert first = {.u0 = u0, .v0 = v0, .u1 = u1, .v1 = v1};
             const float color[4] = {rv_satf(a->r), rv_satf(a->g), rv_satf(a->b), rv_satf(a->a)};
+            if (rv_half_color_row(R, row + (size_t)px0 * dbpp, n, color)) continue;
             if (rv_half_shadow_row(R, row + (size_t)px0 * dbpp, n, &first, color, du0x, dv0x, du1x, dv1x)) continue;
         }
         const float uStart = u0, vStart = v0, sStart = u1, tStart = v1;
@@ -548,6 +562,12 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
                 break;
             }
             case RV_FS_GLASS: {
+                if (R->glass) {
+                    const float dx[2] = {du0x, dv0x}, dy[2] = {du0y, dv0y};
+                    float c[4];
+                    src = malum_glass_panel(R->glass, u0, v0, dx, dy, u1, v1, c) ? rv_pack_premul(c) : 0;
+                    break;
+                }
                 /* frosted platter: light tint inside the rounded rect, brighter 1px rim */
                 float cov = 1.0f, rim = 0.0f;
                 if (R->glassOk) {
@@ -572,6 +592,11 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
                 break;
             }
             case RV_FS_GLASS_TEX: {
+                if (R->glass) {
+                    float c[4];
+                    src = rv_glass_textured(R, u0, v0, u1, v1, du1x, dv1x, du1y, dv1y, c) ? rv_pack_premul(c) : 0;
+                    break;
+                }
                 /* Texture-backed Liquid Glass (glass_background_* with variable_blur_vert_lph):
                      * t1 = RGBA16F SDF texture (.r = signed distance, .a = mask), t0 = blurred backdrop.
                      * Applies GlassBackgroundUniforms face_cm0..2 (@80..103), face_opacity (@182), and
@@ -678,6 +703,7 @@ static void rv_raster_tri(RvRaster *R, const RvVert *a, const RvVert *b, const R
                            : R->blendFn == RV_BF_CDG ? rv_blend_cdg(src, dpx)
                            : R->blendFn == RV_BF_DRK ? rv_blend_drk(src, dpx)
                            : R->blendFn == RV_BF_ADC ? add_channels(src, dpx)
+                           : R->blendFn == RV_BF_COL ? malum_color_blend(src, dpx)
                            : R->plusD                ? rv_blend_plusd(src, dpx)
                                                      : rv_blend(R, src, dpx);
             if (R->wmask != 15u) out = rv_apply_wmask(R->wmask, out, dpx);

@@ -255,6 +255,14 @@ static BOOL rv_blit_copy_rows(MalumV3DCommandBuffer *cb, MalumV3DBuffer *dst, NS
                               NSUInteger dPitch, MalumV3DBuffer *src, NSUInteger sOff, NSUInteger sPitch,
                               NSUInteger rowBytes, NSUInteger rows, char *why, size_t whyLen) {
     if (!rows || !rowBytes) return YES;
+    if (malum_cpu_only()) {
+        if (malum_cpu_copy_rows(rv_buf_cpu(dst), dst->_length, dOff, dPitch, rv_buf_cpu(src), src->_length, sOff, sPitch,
+                            rowBytes, rows))
+            return YES;
+        snprintf(why, whyLen, "%lu rows of %lu bytes could not be copied on the CPU", (unsigned long)rows,
+                 (unsigned long)rowBytes);
+        return NO;
+    }
     MalumV3DComputePipelineState *pso = rv_builtin_pipeline(RV_BUILTIN_COPY, dst->_device, why, whyLen);
     if (!pso) return NO;
     MalumV3DComputeCommandEncoder *ce = [[MalumV3DComputeCommandEncoder alloc] init];
@@ -410,6 +418,12 @@ static BOOL rv_blit_tex_rows(MalumV3DCommandBuffer *cb, MalumV3DTexture *src, NS
         if (range.location > buf->_length || range.length > buf->_length - range.location) {
             snprintf(why, sizeof(why), "range %lu+%lu is outside the %lu-byte buffer",
                      (unsigned long)range.location, (unsigned long)range.length, (unsigned long)buf->_length);
+        } else if (malum_cpu_only()) {
+            uint8_t *bytes = rv_buf_cpu(buf);
+            if (bytes)
+                memset(bytes + range.location, value, range.length);
+            else
+                snprintf(why, sizeof(why), "the buffer has no memory");
         } else {
             MalumV3DComputePipelineState *pso =
                 rv_builtin_pipeline(RV_BUILTIN_FILL, buf->_device, why, sizeof(why));

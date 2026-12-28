@@ -15,6 +15,7 @@ typedef unsigned long NSUInteger;
 #include "cpu/brim.h"
 #include "cpu/clear.h"
 #include "cpu/supercircle.h"
+#include "cpu/glass.h"
 #include "plugin/raster_pixels.inc"
 #include "plugin/raster_effects.inc"
 #include "plugin/raster_triangle.inc"
@@ -366,6 +367,47 @@ static long images(void) {
     return n;
 }
 
+// One colour over half floats: a background, or the fade of a whole screen.
+static long colors(void) {
+    enum { DW = 150, DH = 30 };
+    static _Float16 d[DH][DW][4], was[DH][DW][4];
+    static const _Float16 odd[] = {-1, (_Float16)-0.0, 2, 1e-7f, (_Float16)INFINITY, (_Float16)-INFINITY, (_Float16)NAN};
+    long n = 0;
+    for (int round = 0; round < 800; ++round) {
+        enum { USUAL, KEEP_ALPHA, SUM, GRADIENT, CASES };
+        const int kind = round % CASES, over = kind == SUM || rand() % 4, wild = rand() % 3 == 0;
+        for (int y = 0; y < DH; ++y) for (int x = 0; x < DW; ++x) for (int c = 0; c < 4; ++c) d[y][x][c] = wild && rand() % 9 == 0 ? odd[rand() % 7] : (_Float16)rnd(0, 1);
+        memcpy(was, d, sizeof d);
+        const int w = 1 + rand() % DW, h = 1 + rand() % DH, x0 = rand() % (DW - w + 1), y0 = rand() % (DH - h + 1);
+        const Rect clip = {rand() % 20, rand() % 9, DW - rand() % 20, DH - rand() % 9}, at = {x0, y0, x0 + w, y0 + h};
+        RvRaster r = onto((Image){(void *)d, DW, DH}, 115, 8, clip);
+        r.fs = RV_FS_COLOR; r.blendOn = over;
+        if (kind == KEEP_ALPHA) r.wmask = 14;
+        if (kind == SUM) r.dRGB = r.dA = 1;
+        const float alpha = rand() % 4 ? rnd(0, 1) : (float)(rand() & 1), rgb[3] = {alpha * rnd(0, 1), alpha * rnd(0, 1), alpha * rnd(0, 1)};
+        RvVert v[4];
+        for (int i = 0; i < 4; ++i) {
+            const float k = kind == GRADIENT && i & 1 ? .5f : 1;
+            v[i] = (RvVert){(float)(i & 1 ? at.x1 : at.x0), (float)(i >> 1 ? at.y1 : at.y0), 0, 0, 0, 0, rgb[0] * k, rgb[1] * k, rgb[2] * k, alpha * k};
+        }
+        rv_raster_tri(&r, &v[0], &v[1], &v[2]); rv_raster_tri(&r, &v[1], &v[2], &v[3]);
+        for (int y = 0; y < DH; ++y) for (int x = 0; x < DW; ++x) {
+            if (x < at.x0 || x >= at.x1 || y < at.y0 || y >= at.y1 || x < clip.x0 || x >= clip.x1 || y < clip.y0 || y >= clip.y1) { CHECK(!memcmp(d[y][x], was[y][x], 8)); continue; }
+            const double k = kind == GRADIENT ? 1 - .5 * (x - x0 + .5) / w : 1, a = (double)alpha * k;
+            for (int c = 0; c < 4; ++c) {
+                const double src = (double)(c == 3 ? alpha : rgb[c]) * k, under = in01(was[y][x][c]);
+                const double want = kind == KEEP_ALPHA && c == 3 ? under : sat(!over ? src : src + under * (kind == SUM ? 1 : 1 - a));
+                // rounded to half once if copied; colour, alpha and sum if blended
+                CHECK(fabs(in01(d[y][x][c]) - want) < (kind != USUAL ? .016 : over ? 7.5e-4 : 2.5e-4));
+                CHECK((d[y][x][c] >= 0 && d[y][x][c] <= 1) || !memcmp(&d[y][x][c], &was[y][x][c], 2));
+            }
+            n += kind == USUAL;
+        }
+    }
+    CHECK(n > 100000);
+    return n;
+}
+
 // The shadow around a window: a small picture stretched, times what the window leaves open.
 static double soft(int w, int h, _Float16 p[h][w][4], double u, double v) { // filtered alpha, edges repeated
     const int x = (int)floor(u), y = (int)floor(v); double a = 0;
@@ -502,7 +544,7 @@ int main(void) {
     corner();
     clears();
     desktop();
-    const long m = images(), k = shadows(), o = outlines();
-    printf("PASS window steps without a GPU (%ld + %ld outline pixels, %ld blended, %ld of shadow)\n", n, o, m, k);
+    const long m = images(), k = shadows(), o = outlines(), f = colors();
+    printf("PASS window steps without a GPU (%ld + %ld outline pixels, %ld blended, %ld of shadow, %ld of one colour)\n", n, o, m, k, f);
     return 0;
 }
