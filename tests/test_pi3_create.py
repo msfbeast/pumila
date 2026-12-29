@@ -79,7 +79,7 @@ class TestCopies(unittest.TestCase):
         with open(self.root / "blocks", "rb") as s, open(path, "w+b") as d, self.assertRaises(SystemExit):
             create.copy_blocks(s, d, len(data) + 1, 0)
 
-    @unittest.skipIf(os.geteuid() == 0, "root can read everything")
+    @unittest.skipUnless(sys.platform == "darwin" and os.geteuid(), "needs the Mac's cp, and not root, who can read everything")
     def test_unreadable_files_are_listed_once(self):
         locked = self.src / "a/locked"
         locked.mkdir()

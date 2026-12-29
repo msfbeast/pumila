@@ -4,6 +4,7 @@
 from pathlib import Path
 import selectors
 import re
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -75,6 +76,7 @@ class TestPi3VC4(unittest.TestCase):
                         )
                         subprocess.run([exe], check=True, timeout=30)
 
+    @unittest.skipUnless(shutil.which("qemu-system-aarch64"), "needs QEMU's raspi3b")
     def test_firmware_refusal(self):
         with tempfile.TemporaryDirectory() as directory:
             image = build(Path(directory))
@@ -108,6 +110,7 @@ class TestPi3VC4(unittest.TestCase):
                     proc.kill()
                     proc.wait(timeout=5)
 
+    @unittest.skipUnless(shutil.which("qemu-system-aarch64"), "needs QEMU's raspi3b")
     def test_image_on_a_model_gpu(self):
         """The real test image from its first instruction to its last message. QEMU has no V3D, so it stops where
         the image would touch one and vc4_board.cpp answers. Shows that the ARM side is right, nothing about a real V3D."""

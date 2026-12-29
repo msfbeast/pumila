@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -104,6 +105,7 @@ def run_until(cmd: list, *markers: bytes) -> bytes:
     return output
 
 
+@unittest.skipUnless(shutil.which("qemu-system-aarch64"), "needs QEMU's raspi3b")
 class TestPi3Guest(unittest.TestCase):
     """PSCI, CPU identity, timers and SGIs, seen from EL1 under the hypervisor that boots XNU."""
 
@@ -138,6 +140,7 @@ SECTIONS {{
         self.assertNotIn(b"FAIL", output)
 
 
+@unittest.skipUnless(shutil.which("qemu-system-aarch64"), "needs QEMU's raspi3b")
 class TestPi3EL2(unittest.TestCase):
     def test_two_cpus(self):
         self.check_cpus(2)
