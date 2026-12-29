@@ -1,4 +1,4 @@
-# Graft · Pi 3 engineering guide
+# Pumila · Pi 3 engineering guide
 
 > **Source preview.** This document records individual bring-up stages. A fresh clone cannot yet
 > recreate the whole desktop from an Apple restore image. The Pi 5 installer is separate.

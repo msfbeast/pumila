@@ -1,4 +1,4 @@
-name: Graft project website
+name: Pumila project website
 on:
   workflow_dispatch:
 

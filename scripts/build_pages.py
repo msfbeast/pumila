@@ -1,4 +1,4 @@
-"""Package Graft for GitHub Pages with static links to the published source revision."""
+"""Package Pumila for GitHub Pages with static links to the published source revision."""
 
 from html import escape
 import os

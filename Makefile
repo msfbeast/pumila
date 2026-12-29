@@ -1,4 +1,4 @@
-# ProjectMalum-Pi3 standalone build and boot targets
+# Pumila (Project Malum on the Pi 3): standalone build and boot targets
 PYTHON ?= python3
 WORK ?= build/work
 CPUS ?= 1
@@ -10,7 +10,7 @@ CONSOLE ?= serial
 .PHONY: help test audit xlate shim gui boot boot-ramdisk smp-probe smp-check sdcard
 
 help:
-	@echo "ProjectMalum-Pi3 (macOS 27.2.1 vma2 on Raspberry Pi 3 / BCM2837)"
+	@echo "Pumila (macOS 27.2.1 vma2 on Raspberry Pi 3 / BCM2837)"
 	@echo ""
 	@echo "Targets:"
 	@echo "  make test          Run translation unit tests"

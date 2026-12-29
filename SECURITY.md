@@ -5,7 +5,7 @@
 Only use expendable media and trusted local inputs. Do not enter Apple IDs, credentials or private data.
 The A53 compatibility path changes instruction and integrity checks. Do not rely on Apple platform
 security guarantees. The port runs privileged experimental code, allows writable storage and has
-no verified clean shutdown on hardware. Keep backups. For a Graft vulnerability, use **Security → Report a vulnerability** on this fork if available.
+no verified clean shutdown on hardware. Keep backups. For a Pumila vulnerability, use **Security → Report a vulnerability** on this fork if available.
 Otherwise ask [@msfbeast007](https://x.com/msfbeast007) for a private reporting channel.
 Share no technical details publicly. Send the affected revision, impact and reproduction steps privately.
 The contacts below are for upstream Project Malum issues only.

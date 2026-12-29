@@ -1,4 +1,4 @@
-# Graft website
+# Pumila website
 
 Open [site/index.html](site/index.html) directly in a browser from a local checkout.
 The illustration and 45-second captioned video are local. No package manager or analytics are required.
@@ -7,7 +7,7 @@ commit and configured site URL to generate permanent document links and a social
 The local source link opens the README. The published link opens the GitHub repository.
 
 For a future public release, select GitHub Actions as the Pages source in the fork, then manually run
-**Graft project website** on the default branch. Only the generated HTML and six public assets go into `build/pages/`. The workflow has no push trigger.
+**Pumila project website** on the default branch. Only the generated HTML and six public assets go into `build/pages/`. The workflow has no push trigger.
 See [GitHub’s Pages workflow guide](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
 Review the source, video and deployment environment before publishing.
 

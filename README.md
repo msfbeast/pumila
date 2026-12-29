@@ -1,6 +1,6 @@
-# Graft · macOS on a Raspberry Pi 3
+# Pumila · macOS on a Raspberry Pi 3
 
-**New life for old silicon.**
+**New life for old silicon.** Malum is Latin for apple. *Pumila*, from *Malus pumila*, is the dwarf one.
 
 <p align="center"><img src="site/board.svg" alt="Illustration of a Raspberry Pi 3 and its HDMI display" width="420"></p>
 
@@ -36,7 +36,7 @@ Audio, Bluetooth, clean hardware shutdown, other display modes and the 3B+ remai
 
 ## Bringing older boards back to life
 
-I’ve had my Pi 3 for nearly a decade. Graft explores how much of its port can carry over to
+I’ve had my Pi 3 for nearly a decade. Pumila explores how much of its port can carry over to
 other boards people already own. Only the **Pi 3 Model B** has been demonstrated here.
 
 | Board | What remains |
@@ -106,4 +106,4 @@ Pi 3 work by [Sajid Khan](https://x.com/msfbeast007) with Claude Code, OpenAI Co
 Based on [Cam396/ProjectMalum at 9e7ee66](https://github.com/Cam396/ProjectMalum/tree/9e7ee669cf7396244d7f8dba8023988901025196).
 The [MIT license](LICENSE), [third-party notices](THIRD_PARTY_NOTICES.md) and [file-specific terms](REUSE.toml) apply.
 The demo and poster are Sajid Khan’s footage. No rights to third-party materials shown in the footage are granted.
-Keep Apple system images, caches and firmware out of this repository. Graft is independent and unaffiliated with Apple or Raspberry Pi.
+Keep Apple system images, caches and firmware out of this repository. Pumila is independent and unaffiliated with Apple or Raspberry Pi.

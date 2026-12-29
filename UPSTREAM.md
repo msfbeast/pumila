@@ -1,4 +1,4 @@
-> **Upstream Raspberry Pi 5 guide.** These installation commands target Pi 5. See [Graft](README.md) for the Pi 3 source preview.
+> **Upstream Raspberry Pi 5 guide.** These installation commands target Pi 5. See [Pumila](README.md) for the Pi 3 source preview.
 
 <h1 align="center">
   <a href="docs/assets/logo/malum-light.svg#gh-light-mode-only"><img src="docs/assets/logo/malum-light.svg" alt="Malum" width="350"></a>

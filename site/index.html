@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Graft · macOS on a Raspberry Pi 3</title>
-<meta name="description" content="Graft explores older Raspberry Pi boards. Watch macOS 27.2.1 boot on a Raspberry Pi 3 Model B with 1 GB of RAM. A hardware experiment by Sajid Khan, built on Project Malum.">
+<title>Pumila · macOS on a Raspberry Pi 3</title>
+<meta name="description" content="Pumila explores older Raspberry Pi boards. Watch macOS 27.2.1 boot on a Raspberry Pi 3 Model B with 1 GB of RAM. A hardware experiment by Sajid Khan, built on Project Malum.">
 <link rel="icon" href="mark.svg">
 <link rel="stylesheet" href="style.css">
 </head>
 <body id="top">
 <header><div class="wrap bar">
-<a class="brand" href="#top"><img width="30" height="30" alt="" src="mark.svg">Graft</a>
+<a class="brand" href="#top"><img width="30" height="30" alt="" src="mark.svg">Pumila</a>
 <nav aria-label="Main"><a href="#boards">Boards</a><a href="#timeline">Timeline</a><a href="#now">In progress</a><a href="#results">Demo</a><a href="#port">Engineering</a><a href="#build">Build notes</a></nav>
 <a class="source" data-file="" href="../README.md"><b aria-hidden="true">&lt;/&gt;</b> Source <span aria-hidden="true">↗</span></a>
 </div></header>
@@ -35,7 +35,7 @@
 <h2>One more life for<br>an old Pi.</h2>
 <p>I’ve had this Pi 3 for nearly ten years. It’s seen me grow up, break things and learn how to put them back together. I wanted to see what else it could do.</p>
 <img src="family.svg" width="440" height="154" alt="Illustrations of two full-size Pi boards and a compact Pi Zero." loading="lazy">
-<p class="method">Graft starts with the parts old boards share. If the CPU and memory layout match, I can try reusing the code that translates instructions and maps memory. Then each board has to prove it can boot, read storage, draw a frame and take input.</p>
+<p class="method">Pumila starts with the parts old boards share. If the CPU and memory layout match, I can try reusing the code that translates instructions and maps memory. Then each board has to prove it can boot, read storage, draw a frame and take input.</p>
 <a class="under" href="https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#raspberry-pi-revision-codes">Check your board revision ↗</a>
 </div>
 <div class="boardlist">
@@ -189,7 +189,7 @@
 <section class="wrap split" id="build"><div><p class="label">05 / Build notes</p><h2>Try the source.</h2><p>This is a developer preview. There’s no downloadable macOS image or one-click installer. A fresh clone still needs separately prepared desktop inputs.</p>
 <a class="under" data-file="PI3_README.md" href="../PI3_README.md">Pi 3 engineering guide ↗</a></div>
 <div class="faq">
-<details><summary>Why Graft?</summary><p>A graft joins a new branch to an established tree. I took the work Cameron and the Malum contributors did for the Pi 5 and adapted it to my decade-old Pi 3.</p></details>
+<details><summary>Why Pumila?</summary><p>Malum is Latin for apple. <em>Malus pumila</em> is a botanical name for the apple tree, and <em>pumila</em> means dwarf. It was also used for a small apple that others were grafted onto. I took the work Cameron and the Malum contributors did for the Pi 5 and made it fit my small, decade-old Pi 3.</p></details>
 <details open><summary>What can I run today?</summary>
 <p>From the repository root, run the host tests and check the tracked files. These steps require Python 3.11+, Make, Git and a suitable Clang toolchain. With Apple’s restore file, which you download yourself, the engineering guide takes you to a root shell in QEMU or on a board. The desktop still needs a prepared disk.</p>
 <pre><code>make test
@@ -201,7 +201,7 @@ make audit</code></pre></details>
 <details><summary>What’s still missing?</summary><p>There’s no network or GPU acceleration in this build. Audio, Bluetooth and clean shutdown on hardware remain unverified. Use a spare card and keep personal data off the machine. The port changes platform security checks.</p></details>
 </div></section>
 </main>
-<footer><div class="wrap"><img width="30" height="30" alt="" src="mark.svg"><p>Graft by <b>Sajid Khan</b> · Built on <a href="https://github.com/Cam396/ProjectMalum">Project Malum ↗</a> by Cameron Payne (Cam396) and contributors.<br>Independent of Apple and Raspberry Pi. Apple software is not included.</p><a href="#top">Back to top ↑</a></div></footer>
+<footer><div class="wrap"><img width="30" height="30" alt="" src="mark.svg"><p>Pumila by <b>Sajid Khan</b> · Built on <a href="https://github.com/Cam396/ProjectMalum">Project Malum ↗</a> by Cameron Payne (Cam396) and contributors.<br>Independent of Apple and Raspberry Pi. Apple software is not included.</p><a href="#top">Back to top ↑</a></div></footer>
 <dialog aria-labelledby="film"><div class="filmbar"><strong id="film">Pi 3 Model B &nbsp; / &nbsp; Hardware demo</strong><form method="dialog"><button aria-label="Close video">Close ×</button></form></div>
 <video controls muted playsinline preload="none" poster="desktop.jpg" src="demo.mp4" aria-label="Silent, captioned footage of the screen flipping over to reveal the Raspberry Pi, then the desktop and applications."></video></dialog>
 <script>
