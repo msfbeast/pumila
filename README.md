@@ -85,7 +85,7 @@ shell, then to [the desktop](PI3_README.md#the-desktop) with `make desktop`. `ex
 | QEMU shell | AArch64 QEMU with `raspi3b`; device tree, trust cache and RAM disk, all from `extract_ipsw.py --ramdisk` |
 | Desktop disk and card image | Apple silicon Mac with APFS, LLVM, the three system images from `extract_ipsw.py --images --decrypt`, and separate Raspberry Pi firmware |
 
-The whole build has run on one Mac so far, and its result only in QEMU; the board videos show an earlier disk. The desktop
+The whole build has run on one Mac so far, and its result on one Pi 3 Model B; the board videos show an earlier disk. The desktop
 tooling makes, changes and mounts disk images under `build/`. It only reads Apple's. Never pass a physical disk as an image.
 `make sdcard` builds **shell** files. The [desktop card](PI3_README.md#a-card-for-the-desktop) is a separate target.
 Keep the original single-core `config.txt` available when trying `config4.txt`.

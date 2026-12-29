@@ -157,7 +157,7 @@
 <div class="tracks">
 <article><p class="stamp">Storage / Physical Pi 3</p><h3>Waiting less on microSD</h3><p>The CPU now does other work while a card read is in progress. At every start the driver checks 1 MiB against the slower path before using faster transfers. On my board the card went from 8.8 to 13.8 MB/s, and the Dock started 14 seconds sooner. One run each. It is off by default.</p></article>
 <article><p class="stamp">GPU / Research</p><h3>Testing VideoCore IV</h3><p>A separate experiment targets pixel conversion on the GPU. In a replay of one early frame, conversion was a small fraction of the work. I need correct pixels from the physical GPU and a measurable gain before using it for the desktop.</p></article>
-<article><p class="stamp">Source / In review</p><h3>Making the build repeatable</h3><p>One command now goes from Apple’s restore images to the desktop disk and a card image. A clean copy of the source has done it on my Mac, and the result runs in QEMU. The milestone is a second person reaching Finder on their own Mac and board.</p></article>
+<article><p class="stamp">Source / In review</p><h3>Making the build repeatable</h3><p>One command now goes from Apple’s restore images to the desktop disk and a card image. A clean copy of the source has done it on my Mac, and the result runs on my Pi 3. The milestone is a second person reaching Finder on their own Mac and board.</p></article>
 </div>
 <div id="next"><b>Planned</b><span>Repeated cold boots and clean shutdown</span><span>Ethernet bring-up</span><span>More display modes</span></div>
 </div>

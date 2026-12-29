@@ -28,8 +28,9 @@ Seen on one board (revision `a02082`), on 28 and 29 Dec 2026:
 | Known faults | No icon on the Utilities folder, thin lines in Calculator, the menu bar can hide until an app opens |
 
 **What you can rebuild from this repository:** all of it, from Apple's restore file: the kernels, the desktop disk and
-the card image. So far that has been done on one Mac, and the rebuilt disk has run in QEMU, not yet on a board. The board
-results above are from an earlier disk, made in many small steps that the scripts now do in one go.
+the card image. So far that has been done on one Mac, and the rebuilt disk has run on
+one board for 13 minutes, without faults. The other board results are from an earlier disk, made in many small steps that
+the scripts now do in one go.
 
 ## Start from nothing
 

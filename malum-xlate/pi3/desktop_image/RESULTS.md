@@ -31,7 +31,17 @@ Found on the way, and now part of the scripts:
 - The first login fills the app catalogue and draws every icon. Done on the Mac, this takes the first start of a card on
   four cores from 16 minutes to the wallpaper down to 10.
 
-This disk has not run on a real Pi yet.
+**On the real Pi 3 Model B**, the same afternoon: this image with the profiler, the logger and fast card reads added to its boot
+partition, four cores. The desktop came up. From `LOG.TXT` and `PROFILE.BIN`, one run each, next to run 5 of the earlier disk:
+
+| Seconds after the kernel | Earlier disk | This disk |
+|---|---|---|
+| Dock's program starts | 113 | 118 |
+| Wallpaper's program starts | 138 | 148 |
+| Calculator, from its start to quiet | about 75 | about 80 |
+
+It ran for 12 min 43 s, at full power and 1200 MHz throughout, at most 74 C, without faults, panics or swap. One core has not
+been tried on the board with this disk.
 
 # 12 GiB desktop image: results, 28 Dec 2026 (QEMU raspi3b)
 
