@@ -12,8 +12,8 @@ The desktop runs on the Pi. QEMU is the test environment. The board uses a small
 [45-second silent video](site/demo.mp4) · [Engineering guide](PI3_README.md) ·
 [Test records](malum-xlate/pi3/desktop_image/RESULTS.md) · [Project website](site/)
 
-> **Source preview.** There is no complete installer and no macOS download here.
-> Desktop preparation still needs local inputs and manual steps. Use a spare board and disposable storage.
+> **Source preview.** There is no installer and no macOS download here. You bring Apple's restore file, and
+> the scripts build a card image from it on your Mac. Use a spare board and disposable storage.
 > Read [security limitations](SECURITY.md) before experimenting. Do not use personal accounts or data.
 
 ## What ran on the Pi

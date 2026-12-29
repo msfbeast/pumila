@@ -3,6 +3,8 @@
 ## Raspberry Pi 3 research port
 
 Only use expendable media and trusted local inputs. Do not enter Apple IDs, credentials or private data.
+The desktop image logs in by itself, and it runs whatever is typed on the serial console as root: anyone with a cable
+on the board's serial pins has full control. It has most of macOS's background services switched off, updates included.
 The A53 compatibility path changes instruction and integrity checks. Do not rely on Apple platform
 security guarantees. The port runs privileged experimental code, allows writable storage and has
 no verified clean shutdown on hardware. Keep backups. For a Pumila vulnerability, use **Security → Report a vulnerability** on this fork if available.
