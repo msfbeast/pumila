@@ -34,6 +34,7 @@ jobs:
             gcc-aarch64-linux-gnu \
             libc6-dev-arm64-cross \
             binutils-aarch64-linux-gnu \
+            libdigest-sha-perl \
             qemu-user \
             python3-pip
           python3 -m pip install --break-system-packages ruff==0.9.6
@@ -51,6 +52,23 @@ jobs:
         env:
           MALUM_DIFF_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: ./scripts/check.sh
+
+  arm64-window:
+    name: ARM64 CPU window and pointer rendering
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native Clang and sanitizers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang libclang-rt-18-dev libc6-dev python3
+      - name: Exercise the NEON renderer under ASan and UBSan
+        run: |
+          test "$(uname -m)" = aarch64
+          clang --version
+          python3 tests/test_cpu_window.py -v
 
   air2v3d-ctest:
     name: AIR2V3D Shader Compiler (LLVM + Pinned Mesa V3D 7.1 CTest)
