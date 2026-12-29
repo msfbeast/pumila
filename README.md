@@ -10,10 +10,11 @@ The desktop runs on the Pi. QEMU is the test environment. The board uses a small
 
 [Watch the hardware reveal](https://x.com/msfbeast007/status/2137542412872663388) ·
 [45-second silent video](site/demo.mp4) · [Engineering guide](PI3_README.md) ·
-[Test records](malum-xlate/pi3/desktop_image/RESULTS.md) · [Project website](site/)
+[Test records](malum-xlate/pi3/desktop_image/RESULTS.md) · [Project website](https://msfbeast.github.io/pumila/)
 
 > **Source preview.** There is no installer and no macOS download here. You bring Apple's restore file, and
 > the scripts build a card image from it on your Mac. Use a spare board and disposable storage.
+> The desktop logs in automatically and the serial console accepts root commands without a password.
 > Read [security limitations](SECURITY.md) before experimenting. Do not use personal accounts or data.
 
 ## What ran on the Pi

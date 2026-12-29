@@ -121,9 +121,10 @@
 <p class="aside">These were separate runs. Power delivery was one of several things that changed.</p>
 </article>
 <article class="current">
-<p class="stamp">29 Dec 2026 &nbsp; / &nbsp; Local source preview</p>
-<h3>A clean checkout for review</h3>
-<p>The exported source passed the local test suite, and a fresh copy boots to a shell in QEMU. The remaining build work is to document and automate how the desktop, CPU plug-in and matching boot files fit together.</p>
+<p class="stamp">29 Dec 2026 &nbsp; / &nbsp; From source to the Pi</p>
+<h3>The scripts built the desktop</h3>
+<p>I started with Apple’s restore files and the Pi firmware. The scripts built a 12 GiB desktop and a card image. Both one and four cores reached the wallpaper and Dock in QEMU.</p>
+<p>With profiling, logging and faster card reads added to the boot partition, the rebuilt desktop ran on my four-core Pi 3 for 12 minutes and 43 seconds. The log recorded no faults or swap use. The single-core hardware test used an earlier image.</p>
 <a class="under" href="#now">See what’s in progress ↓</a>
 </article>
 </div>
@@ -157,7 +158,7 @@
 <div class="tracks">
 <article><p class="stamp">Storage / Physical Pi 3</p><h3>Waiting less on microSD</h3><p>The CPU now does other work while a card read is in progress. At every start the driver checks 1 MiB against the slower path before using faster transfers. On my board the card went from 8.8 to 13.8 MB/s, and the Dock started 14 seconds sooner. One run each. It is off by default.</p></article>
 <article><p class="stamp">GPU / Research</p><h3>Testing VideoCore IV</h3><p>A separate experiment targets pixel conversion on the GPU. In a replay of one early frame, conversion was a small fraction of the work. I need correct pixels from the physical GPU and a measurable gain before using it for the desktop.</p></article>
-<article><p class="stamp">Source / In review</p><h3>Making the build repeatable</h3><p>One command now goes from Apple’s restore images to the desktop disk and a card image. A clean copy of the source has done it on my Mac, and the result runs on my Pi 3. The milestone is a second person reaching Finder on their own Mac and board.</p></article>
+<article><p class="stamp">Source / Developer preview</p><h3>Making the build repeatable</h3><p>One command now goes from Apple’s restore images to the desktop disk and a card image. A clean copy of the source has done it on my Mac, and the result runs on my Pi 3. The milestone is a second person reaching Finder on their own Mac and board.</p></article>
 </div>
 <div id="next"><b>Planned</b><span>Repeated cold boots and clean shutdown</span><span>Ethernet bring-up</span><span>More display modes</span></div>
 </div>
@@ -186,7 +187,7 @@
 <h3>Drawing the desktop</h3><p>WindowServer needs a Metal device. A CPU-only plug-in draws windows, shadows and wallpaper, then the display driver copies the result to the HDMI framebuffer. Apps don’t get a general-purpose Metal device.</p>
 </div>
 </section>
-<section class="wrap split" id="build"><div><p class="label">05 / Build notes</p><h2>Try the source.</h2><p>This is a developer preview. There’s no downloadable macOS image or one-click installer. You bring Apple’s restore file, and the scripts build the rest on your Mac.</p>
+<section class="wrap split" id="build"><div><p class="label">05 / Build notes</p><h2>Try the source.</h2><p>This is a developer preview. There’s no downloadable macOS image or one-click installer. You supply Apple’s restore file and Raspberry Pi firmware. The scripts build the card image on an Apple silicon Mac with APFS and about 100 GB free.</p><p><strong>Use an isolated test board.</strong> The desktop logs in automatically. Anyone connected to its serial console can run commands as root without a password.</p>
 <a class="under" data-file="PI3_README.md" href="../PI3_README.md">Pi 3 engineering guide ↗</a></div>
 <div class="faq">
 <details><summary>Why Pumila?</summary><p>Malum is Latin for apple. <em>Malus pumila</em> is a botanical name for the apple tree, and <em>pumila</em> means dwarf. It was also used for a small apple that others were grafted onto. I took the work Cameron and the Malum contributors did for the Pi 5 and made it fit my small, decade-old Pi 3.</p></details>
