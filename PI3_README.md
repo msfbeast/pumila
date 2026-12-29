@@ -385,7 +385,7 @@ run on a real one. The desktop does not use it. See [tests/pi/VC4.md](tests/pi/V
   kernel translation, boot code, drivers and Metal software renderer this port is built on.
 - **[Pectin](https://github.com/Cosmo/pectin)**, by [Cosmo](https://github.com/Cosmo), and
   [Jeff Geerling](https://github.com/geerlingguy), who help build Malum.
-- **The Pi 3 port:** Sajid Khan ([@msfbeast007](https://x.com/msfbeast007)), who directed the work and tested it on the board. Most of the
+- **The Pi 3 port:** Sajid Khan ([msfbeast](https://github.com/msfbeast) on GitHub, [@msfbeast007](https://x.com/msfbeast007) on X), who directed the work and tested it on the board. Most of the
   code was written with AI coding agents: Google Antigravity (the first version), Claude Code and OpenAI Codex.
 
 The licence is Malum's, MIT. See `LICENSE` and `THIRD_PARTY_NOTICES.md`.
