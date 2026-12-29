@@ -21,6 +21,10 @@ clone=$lite/trim-$token.img
 echo "Working copy: $clone"
 cp -cn "$lite/work.img" "$clone"
 python3 "$here/trim.py" "$clone"
-python3 "$here/shrink.py" "$clone" "$out"
+part=$lite/shrink-$token.img
+python3 "$here/shrink.py" "$clone" "$part"
+python3 "$here/verify.py" "$part"
+# Both names are on the same filesystem. Publish only after verification and never replace a racing output.
+python3 -c 'import os, sys; os.link(sys.argv[1], sys.argv[2]); os.unlink(sys.argv[1])' "$part" "$out"
 rm "$clone"
 shasum -a 256 "$out"

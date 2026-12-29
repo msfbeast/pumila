@@ -16,6 +16,8 @@ import gpt  # noqa: E402
 lib = C.CDLL(None)
 lib.listxattr.argtypes = [C.c_char_p, C.c_void_p, C.c_size_t, C.c_int]
 lib.getxattr.argtypes = [C.c_char_p, C.c_char_p, C.c_void_p, C.c_size_t, C.c_uint32, C.c_int]
+if len(sys.argv) != 2 or os.path.islink(sys.argv[1]) or not os.path.isfile(sys.argv[1]) or os.path.getsize(sys.argv[1]) != 12 << 30:
+    raise SystemExit("Expected a regular 12 GiB desktop image")
 gone = set(json.load(open(WORK / "removed.json")))
 a = Image(L / "base.img", True)
 b = Image(sys.argv[1], True)
@@ -132,6 +134,8 @@ def isc(p):
         n = (q["last_lba"] + 1 - q["first_lba"]) * 512
         while n:
             z = f.read(min(n, 4 << 20))
+            if not z:
+                raise EOFError("short iSC partition")
             h.update(z)
             n -= len(z)
         return h.hexdigest()

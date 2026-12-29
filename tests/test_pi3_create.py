@@ -147,5 +147,72 @@ class TestGuestScripts(unittest.TestCase):
         self.assertIn("file:///System/Applications/System%20Settings.app/", urls)
 
 
+class TestResume(unittest.TestCase):
+    """Exercise the real build scripts without mounting disks or needing Apple's inputs."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.lite = self.root / "build/lite"
+        self.lite.mkdir(parents=True)
+        self.here = self.root / "malum-xlate/pi3/desktop_image"
+        self.here.mkdir(parents=True)
+        for name in ("all.sh", "make.sh"):
+            (self.here / name).write_bytes((HERE / name).read_bytes())
+        for name in ("raw.img", "ready.img", "base.img", "work.img", "desktop.tc", "desktop.uuid"):
+            (self.lite / name).write_bytes(b"fixture")
+        # Stand in for the APFS clone and the toolchain, with the same file names as the real stages.
+        for name, script in {
+            "cp": 'test "$1" = -cn && cat "$2" > "$3"',
+            "make": """mkdir -p build/work build/malum-metal-cpu
+case "$1" in
+ desktop-kernels) for file in vma2_arm64_pi3 desktop1 desktop4; do echo kernel > "build/work/$file.img"; done ;;
+ metal-cpu) echo plugin > build/malum-metal-cpu/CDHASHES.txt ;;
+ *) exit 1 ;;
+esac""",
+        }.items():
+            path = self.root / name
+            path.write_text("#!/bin/sh\nset -eu\n" + script + "\n")
+            path.chmod(0o755)
+        for name, code in {
+            "trim.py": "",
+            "shrink.py": "out.write_bytes(b'desktop')",
+            "verify.py": "sys.exit(1 if os.getenv('FAIL_VERIFY') or out.read_bytes() != b'desktop' else 0)",
+            "create.py": "out.write_bytes(b'atomics')",
+            "../build_card_pi3.py": "Path(sys.argv[2]).write_bytes(b'card'); Path('build/lite/card.json').write_text('{}')",
+        }.items():
+            (self.here / name).write_text("import sys, os\nfrom pathlib import Path\nout = Path(sys.argv[-1])\n" + code)
+
+    def build(self, success, **options):
+        env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}", PYTHON=sys.executable, WORK="build/work")
+        result = subprocess.run(["sh", self.here / "all.sh"], cwd=self.root, env={**env, **options},
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        return result.stderr
+
+    def test_verification_before_publication_and_on_resume(self):
+        self.build(False, FAIL_VERIFY="1")
+        self.assertFalse((self.lite / "desktop.img").exists())
+        self.assertFalse((self.lite / "card.img").exists())
+        self.build(True)
+        self.build(True)
+        self.build(False, FAIL_VERIFY="1")
+        (self.lite / "desktop.img").write_bytes(b"partial")
+        self.build(False)
+
+    def test_damaged_card_and_missing_record(self):
+        self.build(True)
+        (self.lite / "card.img").write_bytes(b"bad!")
+        self.assertIn("Changed inputs or outputs", self.build(False))
+        (self.lite / "card.sha256").unlink()
+        self.assertIn("Missing completion record", self.build(False))
+
+    def test_partial_or_linked_checkpoint(self):
+        (self.lite / "desktop.img").symlink_to(self.lite / "base.img")
+        self.assertIn("Invalid checkpoint", self.build(False))
+        self.assertFalse((self.lite / "card.img").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

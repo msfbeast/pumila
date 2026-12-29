@@ -78,8 +78,14 @@ it, so less is really used), and the firmware files of step 4 for the card image
    python3 malum-xlate/pi3/desktop_image/qemu.py shot try now.png    # in another terminal; the picture is in build/lite/work/runs/try
    ```
 
-`make desktop` runs `desktop_image/all.sh`. It leaves out steps whose result is already in `build/lite`, so run it again
-after a stop. The steps:
+`make desktop` runs `desktop_image/all.sh`. Repeat the command after a stop with the same inputs and source.
+The build checks the kernel and atomics records, verifies the full desktop before publishing or reusing it,
+and checks the card and its inputs on reuse. A failed shrink or verification leaves a separate working image.
+Do not rename it to `desktop.img`. If a lock, partial output or missing checksum blocks a retry, first confirm
+no builder is running and no images are mounted. Keep the failed build for inspection and use a fresh checkout
+for a new build. Do the same after changing source, firmware or Apple inputs. Older builds lack the new records.
+
+The steps:
 
 | Result | Made by |
 | --- | --- |
@@ -359,8 +365,7 @@ APFS container. Do not truncate the file, and do not write it to a card.
 original as `build/lite/base.img`. Both are only read:
 
 ```sh
-sh malum-xlate/pi3/desktop_image/make.sh macos12                          # -> build/lite/macos12.img
-python3 malum-xlate/pi3/desktop_image/verify.py build/lite/macos12.img    # against the original, file by file
+sh malum-xlate/pi3/desktop_image/make.sh macos12  # verifies against base.img before publishing macos12.img
 ```
 
 `rules.py` names what is left out (about 9.6 GB: languages, AI models, Siri, firmware and graphics for other Macs, apps
