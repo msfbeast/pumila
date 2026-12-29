@@ -62,7 +62,7 @@ The [upstream README](UPSTREAM.md) documents the Pi 5. Its release installer tar
 | Different interrupts and missing ARM instructions | [Pi 3 platform code](malum-xlate/pi3/) handles core startup, timers, interrupts and instruction compatibility |
 | Different USB and storage controllers | [DWC2 input](malum-kext/usb_dwc2.cpp) and [SD storage](malum-xlate/pi3/sd_disk.c) |
 | VideoCore IV without the Pi 5 graphics backend | [CPU Metal plug-in](malum-metal/cpu/) adapts Malum’s rasterizer for WindowServer and [copies frames to the display](malum-kext/display_bcm2712.cpp) |
-| A 16 GB card | [Desktop tooling](malum-xlate/pi3/desktop_image/) trims a prepared system to 12 GiB before adding the boot partition |
+| A 16 GB card | [Desktop tooling](malum-xlate/pi3/desktop_image/) makes the system disk from Apple's images, trims it to 12 GiB and adds the boot partition |
 
 The plug-in handles a subset of desktop drawing. Applications do not get a general-purpose Metal device.
 
@@ -76,26 +76,23 @@ make test
 make audit
 ```
 
-To boot to a root shell, download Apple's restore file yourself and follow
-[Start from nothing](PI3_README.md#start-from-nothing). `extract_ipsw.py` unpacks everything that needs. The desktop
-cannot be built from scratch yet:
+Download Apple's restore file yourself and follow [Start from nothing](PI3_README.md#start-from-nothing): first to a root
+shell, then to [the desktop](PI3_README.md#the-desktop) with `make desktop`. `extract_ipsw.py` unpacks everything both need:
 
 | Stage | Local prerequisites |
 | --- | --- |
 | Kernel translation and shim | `build/work/vma2_raw.img`, written by `extract_ipsw.py`; compatible toolchain |
 | QEMU shell | AArch64 QEMU with `raspi3b`; device tree, trust cache and RAM disk, all from `extract_ipsw.py --ramdisk` |
-| Desktop preparation | APFS Mac, prepared 32 GiB desktop image and matching SystemOS cryptex, working CPU plug-in integration |
-| Card assembly | Verified 12 GiB image, both driver-equipped kernels, matching trust cache, system volume UUID and separate Raspberry Pi firmware |
+| Desktop disk and card image | Apple silicon Mac with APFS, LLVM, the three system images from `extract_ipsw.py --images --decrypt`, and separate Raspberry Pi firmware |
 
-The standalone scripts do not yet take a fresh restore bundle through every step, including integrating the
-CPU plug-in into the desktop and producing the matching trust cache. The desktop tooling modifies files
-and mounts disk images. Use a separate workspace with verified backups. Never pass a physical disk as an image.
+The whole build has run on one Mac so far, and its result only in QEMU; the board videos show an earlier disk. The desktop
+tooling makes, changes and mounts disk images under `build/`. It only reads Apple's. Never pass a physical disk as an image.
 `make sdcard` builds **shell** files. The [desktop card](PI3_README.md#a-card-for-the-desktop) is a separate target.
 Keep the original single-core `config.txt` available when trying `config4.txt`.
 
 ## Contributing
 
-The next milestones are a reproducible build from locally supplied inputs, reliable shutdown, faster application launches
+The next milestones are the same build on a second person's Mac and board, reliable shutdown, faster application launches
 and networking. See [contribution notes](CONTRIBUTING.md) and the [site preview instructions](SITE.md).
 Please distinguish physical tests from emulator results. The 30-minute QEMU stress result used a RAM disk.
 The documented desktop workload was ten minutes.

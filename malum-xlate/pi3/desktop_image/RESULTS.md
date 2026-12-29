@@ -1,3 +1,38 @@
+# Built from Apple's images by the scripts: results, 29 Dec 2026 (QEMU)
+
+`make xlate desktop` in a new clone of this repository, with only Apple's extracted and decrypted files and the Raspberry Pi
+firmware linked in. MacBook with an M3 Max. One run went from start to finish untouched in 50 min 22 s, but its Dock showed
+four missing apps. The run below, with that fixed, stopped once while compressing, because the disk was attached for a
+look at the same time; the same command again went on from there. Its times:
+
+| Step | Time | Check |
+|---|---|---|
+| Kernels, plug-in, `create.py disk` | 3 min | 8,149 and 3,253 cryptex items compared with Apple's, all equal |
+| `create.py setup` | 11 min | owners and modes of Data against Apple's template: 0 different, 0 missing |
+| `create.py login` | 31 min | flag cleared, nine apps in the Dock before and after, clean shutdown from the desktop, `fsck_apfs` OK |
+| Compress, trim, shrink, card | 5 min | `verify.py`: no problems, iSC bit for bit the same, both GPT copies valid |
+
+The lists of switched-off services are the same as on the earlier, hand-made disk (219 daemons, 439 agents). On the System
+volume `start.sh` is the only file on both that differs. The new disk has fewer languages.
+
+`card.img` (SHA-256 `bfd316805321ba5f7bbdbb0ea64eda9f75e59087d7cd617abb28da522efe76a1`) was then started in QEMU twice at
+the same time, as a board would start it:
+
+| | Four cores (`config4.txt`) | One core (`config.txt`) |
+|---|---|---|
+| Wallpaper and Dock | 9 min 40 s | Dock within 14 min, wallpaper after about 19 min 30 s |
+| Used by mouse | Dock names, menu bar, Calculator opens in about 2.5 min | not repeated; the mouse moved the pointer on the run before |
+| Faults, mismatches | 0, 0 | 0, 0 |
+
+Found on the way, and now part of the scripts:
+- The first login sets `MiniBuddyLaunch`. With Setup Assistant off, the Dock and Finder then never start.
+- At the first login `DockUpdater.bundle` adds Maps, Photos, TV and iPhone Mirroring to the Dock. They are not on this disk.
+  `setup.sh` empties its list.
+- The first login fills the app catalogue and draws every icon. Done on the Mac, this takes the first start of a card on
+  four cores from 16 minutes to the wallpaper down to 10.
+
+This disk has not run on a real Pi yet.
+
 # 12 GiB desktop image: results, 28 Dec 2026 (QEMU raspi3b)
 
 Image: `build/lite/macos12-c.img`, exactly 12,884,901,888 bytes, for a 16 GB card.

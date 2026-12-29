@@ -157,7 +157,7 @@
 <div class="tracks">
 <article><p class="stamp">Storage / Physical Pi 3</p><h3>Waiting less on microSD</h3><p>The CPU now does other work while a card read is in progress. At every start the driver checks 1 MiB against the slower path before using faster transfers. On my board the card went from 8.8 to 13.8 MB/s, and the Dock started 14 seconds sooner. One run each. It is off by default.</p></article>
 <article><p class="stamp">GPU / Research</p><h3>Testing VideoCore IV</h3><p>A separate experiment targets pixel conversion on the GPU. In a replay of one early frame, conversion was a small fraction of the work. I need correct pixels from the physical GPU and a measurable gain before using it for the desktop.</p></article>
-<article><p class="stamp">Source / In review</p><h3>Making the build repeatable</h3><p>Input checks, safer temporary images and a clean export are in place. The milestone is a second developer reaching Finder from their own compatible inputs, without my working directory.</p></article>
+<article><p class="stamp">Source / In review</p><h3>Making the build repeatable</h3><p>One command now goes from Apple’s restore images to the desktop disk and a card image. A clean copy of the source has done it on my Mac, and the result runs in QEMU. The milestone is a second person reaching Finder on their own Mac and board.</p></article>
 </div>
 <div id="next"><b>Planned</b><span>Repeated cold boots and clean shutdown</span><span>Ethernet bring-up</span><span>More display modes</span></div>
 </div>
@@ -186,15 +186,15 @@
 <h3>Drawing the desktop</h3><p>WindowServer needs a Metal device. A CPU-only plug-in draws windows, shadows and wallpaper, then the display driver copies the result to the HDMI framebuffer. Apps don’t get a general-purpose Metal device.</p>
 </div>
 </section>
-<section class="wrap split" id="build"><div><p class="label">05 / Build notes</p><h2>Try the source.</h2><p>This is a developer preview. There’s no downloadable macOS image or one-click installer. A fresh clone still needs separately prepared desktop inputs.</p>
+<section class="wrap split" id="build"><div><p class="label">05 / Build notes</p><h2>Try the source.</h2><p>This is a developer preview. There’s no downloadable macOS image or one-click installer. You bring Apple’s restore file, and the scripts build the rest on your Mac.</p>
 <a class="under" data-file="PI3_README.md" href="../PI3_README.md">Pi 3 engineering guide ↗</a></div>
 <div class="faq">
 <details><summary>Why Pumila?</summary><p>Malum is Latin for apple. <em>Malus pumila</em> is a botanical name for the apple tree, and <em>pumila</em> means dwarf. It was also used for a small apple that others were grafted onto. I took the work Cameron and the Malum contributors did for the Pi 5 and made it fit my small, decade-old Pi 3.</p></details>
 <details open><summary>What can I run today?</summary>
-<p>From the repository root, run the host tests and check the tracked files. These steps require Python 3.11+, Make, Git and a suitable Clang toolchain. With Apple’s restore file, which you download yourself, the engineering guide takes you to a root shell in QEMU or on a board. The desktop still needs a prepared disk.</p>
+<p>From the repository root, run the host tests and check the tracked files. These steps require Python 3.11+, Make, Git and a suitable Clang toolchain. With Apple’s restore file, which you download yourself, the engineering guide takes you to a root shell, then to the desktop in QEMU and a card image for a board.</p>
 <pre><code>make test
 make audit</code></pre></details>
-<details><summary>What does a desktop build need?</summary><p>An APFS Mac, compatible Apple inputs for build 26B131, a prepared desktop and cryptex, matching kernels, trust cache, system volume UUID and Pi firmware. Use disposable copies. The guide covers the available stages and gaps.</p></details>
+<details><summary>What does a desktop build need?</summary><p>An Apple silicon Mac with APFS, Apple’s restore file for build 26B131, LLVM, QEMU and the Pi firmware. The scripts make the kernels, the disk and the trust cache from those. The guide lists each step.</p></details>
 <details><summary>What works on the board?</summary><p>Single-core and four-core configurations reached Finder, the Dock and wallpaper. A wired USB mouse worked. Keep the single-core configuration as a fallback. The 12 GiB desktop fits on the tested 16 GB card with its boot partition.</p></details>
 <details><summary>What has passed a stress test?</summary><p>In QEMU, four cores completed 97 rounds over 30 minutes on a RAM disk. With the desktop open, the separate workload ran for 10 minutes. Both reported zero faults. On the board, the longest desktop session so far is 67 minutes with no faults. That was ordinary use, not a stress test.</p></details>
 <details><summary>How did I use AI tools?</summary><p>Antigravity helped bring up the kernel in emulation. Claude Code worked on the desktop and the physical board. Codex worked on multicore support, memory faults and performance experiments. All three built on Malum’s existing code.</p></details>

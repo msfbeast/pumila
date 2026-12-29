@@ -1,8 +1,7 @@
 # Pumila · Pi 3 engineering guide
 
-> **Source preview.** This document records individual bring-up stages. A fresh clone cannot yet
-> recreate the whole desktop from an Apple restore image. The Pi 5 installer is separate.
-> What it can build, up to a root shell, is under "Start from nothing".
+> **Source preview.** This document records individual bring-up stages. "Start from nothing" goes from Apple's
+> restore file to a root shell, and on to the desktop and a card image. The Pi 5 installer is separate.
 
 macOS 27.2.1 (`26B131`) on a **Raspberry Pi 3 Model B**: four Cortex-A53 cores and 1 GB of RAM. It runs on the board itself,
 with no Linux underneath and no remote desktop. A small hypervisor stands in for the processor features the Pi 3 lacks,
@@ -28,9 +27,9 @@ Seen on one board (revision `a02082`), on 28 and 29 Dec 2026:
 | Not seen on a board | Keyboard, a clean shutdown, the Pi 3B+, two cores |
 | Known faults | No icon on the Utilities folder, thin lines in Calculator, the menu bar can hide until an app opens |
 
-**What you can rebuild from this repository today:** the kernel and boot files, up to a root shell in QEMU or on a board.
-**What you can't yet:** the desktop disk. It was made in many small steps, and those scripts still need to be turned into
-one that others can run. The scripts for the steps after that are here (see "Desktop storage experiment").
+**What you can rebuild from this repository:** all of it, from Apple's restore file: the kernels, the desktop disk and
+the card image. So far that has been done on one Mac, and the rebuilt disk has run in QEMU, not yet on a board. The board
+results above are from an earlier disk, made in many small steps that the scripts now do in one go.
 
 ## Start from nothing
 
@@ -54,6 +53,48 @@ You need an Apple silicon Mac with Xcode's command line tools, Python 3.11 or la
 4. For a board, put `bootcode.bin`, `start_cd.elf` and `fixup_cd.dat` from
    [raspberrypi/firmware](https://github.com/raspberrypi/firmware/tree/stable/boot) in `build/downloads/rpi-firmware`,
    run `make sdcard CONSOLE=screen`, and copy `build/sdcard` to a FAT32 card. Nothing here ever writes to a card.
+
+### The desktop
+
+This also needs LLVM (`brew install llvm lld`), about 100 GB of free space on an APFS volume (the images share most of
+it, so less is really used), and the firmware files of step 4 for the card image.
+
+1. Unpack and decrypt the three system images (about 20 GB, needs the network for Apple's keys):
+
+   ```sh
+   python3 malum-xlate/extract_ipsw.py /path/to/UniversalMac_27.2.1_26B131_Restore.ipsw --images --decrypt
+   ```
+2. Build the disk and the card image. It took 50 minutes on an M3 Max, 42 of them
+   for the setup and the first login in QEMU. Keep the Mac awake, with its lid open:
+
+   ```sh
+   make xlate desktop
+   ```
+3. Try it in QEMU before you write a card. Four cores show the wallpaper after about ten minutes:
+
+   ```sh
+   python3 malum-xlate/pi3/desktop_image/qemu.py card try build/lite/card.img --four
+   python3 malum-xlate/pi3/desktop_image/qemu.py shot try now.png    # in another terminal; the picture is in build/lite/work/runs/try
+   ```
+
+`make desktop` runs `desktop_image/all.sh`. It leaves out steps whose result is already in `build/lite`, so run it again
+after a stop. The steps:
+
+| Result | Made by |
+| --- | --- |
+| `build/work/desktop1.img`, `desktop4.img` | `make desktop-kernels`: the kernels for one core and four, with the display, SD card and USB mouse drivers |
+| `build/malum-metal-cpu/` | `make metal-cpu`: the Metal plug-in that draws with the CPU |
+| `raw.img`, `desktop.tc`, `desktop.uuid` | `create.py disk`: Apple's System volume copied block for block, the volumes around it, Apple's shared libraries (each file compared after copying), and one trust cache for all of it and the plug-in |
+| `ready.img` | `create.py setup`: boots a copy in QEMU to a root shell and runs `setup.sh` in it. That sets the owners, adds the user, installs the plug-in, and takes most services, apps and languages out of the way |
+| `base.img` | `create.py login`: boots a copy of that until the user has logged in once. The first login fills the app catalogue, which takes long, and sets a flag that would keep the Dock and Finder away for good, because Setup Assistant is off. The step clears the flag and shuts down |
+| `work.img` | `desktop_cache.py`: the shared libraries compressed (see "Desktop storage experiment") |
+| `desktop.img` | `make.sh` and `verify.py`: the 12 GiB disk, compared with `base.img` |
+| `atomics.bin`, `card.img` | `create.py atomics` and `build_card_pi3.py` |
+
+`services.py` says which services stay on, and why. The user is `pi`, logged in by itself; the password is random, in
+`build/lite/account.txt`. `start.sh` runs at every start as root and also runs whatever is typed on the serial console, which
+is how the tests drive the desktop. Anyone with a cable on the serial pins therefore has a root shell: leave it out for
+anything but experiments.
 
 ## What Makes Pi 3 Different From Pi 5
 
@@ -193,9 +234,8 @@ automatic login reached the wallpaper, menu bar and Dock in roughly 8–12 minut
 on one. These are emulator timings. The physical Model B reached the desktop on one and four cores with the
 12 GiB image. The [test record](malum-xlate/pi3/desktop_image/RESULTS.md) separates these runs from later rebuilds.
 WindowServer hands the pointer to the display driver as a layer of its own; the Pi 3 has no hardware plane for
-it here, so the driver draws it over the finished frame (`cursor::Painter` in `malum-kext/display_scanout.hpp`). The
-desktop disk cannot be built from scratch with this repository yet; the [image tools](malum-xlate/pi3/desktop_image/) start from a
-prepared one. Known faults: the Utilities folder has no icon, thin
+it here, so the driver draws it over the finished frame (`cursor::Painter` in `malum-kext/display_scanout.hpp`).
+The [image tools](malum-xlate/pi3/desktop_image/) make the disk (see "Start from nothing"). Known faults: the Utilities folder has no icon, thin
 diagonal lines and unevenly shaded buttons show in Calculator, and everything is slow.
 
 - `make gui` adds the display driver from `malum-kext/` to the kernel; `malum_pi3=1` starts it. It copies each frame
@@ -295,7 +335,8 @@ inconsistency freezes the sample, sets `mismatches` and counts a hard fault. No 
 
 ### Desktop storage experiment (12 GiB target)
 
-The first stage takes a prepared 27.2.1 desktop disk and its matching decrypted SystemOS cryptex.
+`make desktop` runs all of this. The first stage takes the desktop disk that `create.py` makes and the matching decrypted
+SystemOS cryptex.
 On an APFS Mac with Python 3.11+, supply trusted local inputs and a new output path on the same
 volume. Keep the inputs detached. The script needs permission to attach and mount disk images.
 
