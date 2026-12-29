@@ -230,7 +230,7 @@ def run_image(args: argparse.Namespace) -> None:
     flags = [f"-DPI3_DISK_BYTES={args.image.stat().st_size}ULL", "-DPI3_DISK_LBA=0ULL", "-DPI3_SD_SCREEN"]
     flags += ["-DPI3_STATS", *DISK_FLAGS]
     if not args.no_dma:
-        flags.append("-DPI3_DISK_DMA")
+        flags.append("-DPI3_DISK_FAST=1")
     if args.cpus > 1:
         flags.append(f"-DPI3_CPUS={args.cpus}")
     boot.build_el2(folder, "el2.bin", tuple(flags))

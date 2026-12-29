@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* What the Raspberry Pi firmware leaves undone for a bare-metal image, and QEMU does not need. */
+#include "card_log.h"
 #include "bcm2837_hw.h"
 #include "pi3_layout.h"
 #ifdef MALUM_PI3_SD
@@ -55,6 +56,22 @@ static int vc_property(uint32_t tag, uint32_t v0, uint32_t v1, uint32_t out[2]) 
     out[1] = buf[6];
     return 1;
 }
+
+#ifdef PI3_PROFILE
+int bcm_property_live(uint32_t tag, uint32_t value, uint32_t out[2]) {
+    static volatile uint32_t buf[16] __attribute__((aligned(64))); /* one cache line, which the VideoCore does not see */
+    const uint32_t message[9] = {36u, 0u, tag, 12u, 0u, value, 0u, 0u, 0u};
+    for (unsigned i = 0; i < 9u; ++i) buf[i] = message[i];
+    __asm__ volatile("dc civac, %0\ndsb sy" ::"r"(buf) : "memory");
+    const int answered = vc_call(buf);
+    __asm__ volatile("dc civac, %0\ndsb sy" ::"r"(buf) : "memory"); /* it may have been read again since */
+    if (!answered && buf[1] != 0x80000000u) return 0;
+    if (!(buf[4] & 0x80000000u)) return 0;
+    out[0] = buf[5];
+    out[1] = buf[6];
+    return 1;
+}
+#endif
 
 uint32_t bcm_clock_rate(uint32_t id) {
     uint32_t r[2] = {0u, 0u};
@@ -309,7 +326,7 @@ void bcm_check_payload(void) {
     if (!bad) return;
     uart_puts_raw("[PI3-SD] The firmware did not load " PI3_SD_PAYLOAD_NAME " correctly. Copy all files again, "
                   "from the same build, and check config.txt. Stopped.\n");
-    for (;;) __asm__ volatile("wfe");
+    pi3_halt();
 }
 #else
 void bcm_check_payload(void) {}

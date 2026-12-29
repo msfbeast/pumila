@@ -10,6 +10,10 @@ namespace malum::pi3_disk {
 inline constexpr uint64_t kInfo = 0x8300ff20u; /* x0 returns the blocks, or -1; x1 is 1 if they can be written */
 inline constexpr uint64_t kRead = 0x8300ff21u;
 inline constexpr uint64_t kWrite = 0x8300ff22u;
+/* A read that does not keep the CPU: 0 done, 1 call kWait with the same x2 in about x1 microseconds. An older EL2
+ * does not know it and returns -1. */
+inline constexpr uint64_t kStart = 0x8300ff23u;
+inline constexpr uint64_t kWait = 0x8300ff24u;
 
 /* Before macOS looks for its startup disk. False: this EL2 has no such disk. */
 bool register_disk() noexcept;

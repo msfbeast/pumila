@@ -66,7 +66,8 @@ def build_el2(work: Path, out_name: str = "vma2_el2_pi3.bin", extra_flags: tuple
     el2_work = work / ("el2_pi3_sd" if "-DMALUM_PI3_SD" in extra_flags else "el2_pi3")
     el2_work.mkdir(parents=True, exist_ok=True)
     sources = [SRC / "malum_el2_pi3.S", SRC / "malum_el2_pi3.c", SRC / "shadow_mmu.c", SRC / "vgic_bcm2837.c",
-               SRC / "bcm2837_hw.c", SRC / "sd_disk.c", SRC / "profile.c"]
+               SRC / "bcm2837_hw.c", SRC / "sd_disk.c", SRC / "profile.c", SRC / "card_file.c",
+               SRC / "card_log.c"]
     flags = [
         "-ffreestanding", "-nostdlib", "-Os", "-Wall", "-Wextra", "-Werror",
         "-mcpu=cortex-a53", "-mgeneral-regs-only", "-mstrict-align",

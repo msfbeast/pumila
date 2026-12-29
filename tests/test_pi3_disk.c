@@ -19,17 +19,18 @@ static void refused(uint64_t id, uint64_t lba, uint64_t pa, uint64_t count) {
 }
 
 int main(int argc, char **argv) {
-    (void)argv;
     uint64_t x[4] = {0};
     if (argc > 1) { /* one good request: must reach the card */
         x[1] = 0; x[2] = PI3_PHYS_BASE; x[3] = 1;
-        sd_disk_call(PI3_CALL_DISK_READ, x);
+        sd_disk_call(argv[1][0] == 's' ? PI3_CALL_DISK_START : PI3_CALL_DISK_READ, x);
         return 0;
     }
     if (!sd_disk_call(PI3_CALL_DISK_INFO, x) || x[0] != SECTORS || x[1] != WRITABLE) return 1;
-    if (sd_disk_call(PI3_CALL_DISK_WRITE + 1, x) || sd_disk_call(PI3_CALL_DISK_INFO - 1, x) || sd_disk_call(0x84000008, x)) return 1;
+    if (sd_disk_call(PI3_CALL_DISK_WAIT + 1, x) || sd_disk_call(PI3_CALL_DISK_INFO - 1, x) || sd_disk_call(0x84000008, x)) return 1;
     const uint64_t top = PI3_PANIC_PA, ok = PI3_PHYS_BASE, big = UINT64_MAX;
-    for (uint64_t id = PI3_CALL_DISK_READ; id <= PI3_CALL_DISK_WRITE; ++id) {
+    x[2] = ok;
+    if (!sd_disk_call(PI3_CALL_DISK_WAIT, x) || x[0] != UINT64_MAX) return 1; /* nothing was started */
+    for (uint64_t id = PI3_CALL_DISK_READ; id <= PI3_CALL_DISK_START; ++id) {
         refused(id, 0, ok, 0);
         refused(id, 0, ok, PIECE + 1);
         refused(id, 0, ok, big);
@@ -48,6 +49,9 @@ int main(int argc, char **argv) {
         refused(id, 0, big - 63, 1);
         refused(id, 0, ok + (1ULL << 32), 1);
     }
+    static uint32_t memory[32] __attribute__((aligned(64)));
+    for (unsigned i = 0; i < 32u; ++i)
+        if (whole_lines(memory + i) != (i % 16u == 0)) return 1;
     if (!WRITABLE) refused(PI3_CALL_DISK_WRITE, 0, ok, 1); /* a disk built read-only stays read-only */
     puts("ok");
     return 0;

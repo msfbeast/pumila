@@ -1,6 +1,7 @@
 """Where the Pi 3 profiler may write: only a PROFILE.BIN with its magic, on a card's FAT32 volume."""
 from pathlib import Path
 import platform
+import re
 import struct
 import subprocess
 import sys
@@ -13,6 +14,9 @@ sys.path[:0] = [str(PI3), str(PI3 / "desktop_image")]
 import profile as reader  # noqa: E402
 
 VOLUME, RESERVED, FAT_SIZE, PER_CLUSTER, BLOCKS = 8, 4, 8, 2, 256
+
+
+LOG = {"magic": reader.LOG_MAGIC, "name": b"LOG     TXT"}
 
 
 def card(chain=None, magic=reader.MAGIC, name=b"PROFILE BIN", kind=0x0C, root=2, before=0, attributes=0x20):
@@ -92,6 +96,46 @@ class TestProfileFile(unittest.TestCase):
         image[VOLUME * 512 + 82] = 0
         self.assertEqual(self.write(bytes(image)), [], "not FAT32")
         self.assertEqual(self.write(bytes(4096)), [], "empty card")
+
+    def log(self, what, image):
+        path = Path(self.dir.name, "card")
+        path.write_bytes(image)
+        said = subprocess.check_output([self.exe, path, what], text=True).split()
+        after = path.read_bytes()
+        first = image.index(reader.LOG_MAGIC)
+        self.assertEqual(after[:first + 512], image[:first + 512])  # its first block stays
+        self.assertEqual(after[first + BLOCKS * 512:], image[first + BLOCKS * 512:])
+        return said, after[first + 512:first + BLOCKS * 512].rstrip(b"\n\0").decode("ascii").split("\n")
+
+    def test_log(self):
+        said, lines = self.log("log", card(**LOG)[0])
+        self.assertEqual(said, ["on"])
+        words = [x[8:] for x in lines]
+        memory = "; memory MB: system 260, programs 165, compressed 245 into 78, files 413, free 24; swap 40 of 1024"
+        states = [x for x in words if x.startswith("= status")]
+        self.assertIn(memory, states[-1])
+        self.assertEqual(len([x for x in states if "memory" not in x]), 2)  # not readable, and a counter that makes no sense
+        self.assertTrue(all(re.fullmatch(r" *\d+\.\d [ #=!] .*|", x) for x in lines), lines[:5])
+        self.assertEqual(words[:4], ["# [PI3-LOG] on", "  first line", "= status 61 C, 1200 MHz, LOW POWER NOW, running launchd, , , ; faults 0" + memory,
+                                     "# [EL2] hello"])  # fmt: skip
+        self.assertEqual(words[4], "  half a line")
+        many = [x for x in words if "message number" in x]
+        self.assertEqual(many, [f"  message number {i} of many" for i in range(400)])
+        self.assertEqual(words.count("= KERNEL PANIC, its report:"), 1)
+        i = words.index("= KERNEL PANIC, its report:")
+        self.assertEqual(words[i + 1:i + 3], ['! panic(cpu 0): "a test"', "! Backtrace"])
+        self.assertNotIn("ab", words[i + 3])
+        self.assertEqual(words[-2:], ["  last words", "# Stopped."])
+
+    def test_log_is_full_or_not_there(self):
+        said, lines = self.log("full", card(**LOG)[0])
+        self.assertEqual(said, ["0"])
+        self.assertGreater(len(lines), 2000)
+        path = Path(self.dir.name, "card")
+        image = card()[0]  # only a PROFILE.BIN
+        path.write_bytes(image)
+        self.assertEqual(subprocess.check_output([self.exe, path, "log"], text=True), "off\n")
+        self.assertEqual(path.read_bytes(), image)
 
 
 if __name__ == "__main__":

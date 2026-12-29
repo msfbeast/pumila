@@ -54,7 +54,7 @@ class TestCard(unittest.TestCase):
                 self.assertTrue((out / kernel).exists() and (out / payload).exists())
                 self.assertIn(f"-DPI3_CPUS={cpus}", flags[kernel])
                 self.assertIn(f"-DPI3_DISK_LBA={card.DISK_LBA}ULL", flags[kernel])
-                self.assertNotIn("-DPI3_DISK_DMA", flags[kernel])
+                self.assertNotIn("-DPI3_DISK_FAST=1", flags[kernel])
                 self.assertIn(b"cpus=%d " % cpus, (out / payload).read_bytes())
 
     def test_copy(self):

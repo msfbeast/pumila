@@ -7,6 +7,7 @@
  * 4-level 4 KiB shadow tables (47-bit VA: L0[46:39], L1[38:30], L2[29:21], L3[20:12]), and write-protects
  * live guest PT pages in Stage-2 so guest PTE updates stay synchronized before EL1 uses them.
  */
+#include "card_log.h"
 #include "shadow_mmu.h"
 #include "smp.h"
 #include "lse_common.h"
@@ -143,7 +144,7 @@ static uint64_t alloc_shadow_4k(void) {
             bcm_screen_alert();
             ++pi3_stats.cpu[cpu_index()].faults;
             uart_puts_raw("[SHADOW-MMU] OUT OF SHADOW PT POOL!\n");
-            for (;;) __asm__ volatile("wfe");
+            pi3_halt();
         }
         pa = g_pool_next;
         g_pool_next += 0x1000ULL;
@@ -166,7 +167,7 @@ static __attribute__((noreturn)) void mirror_stop(const char *why) {
     bcm_screen_alert();
     ++pi3_stats.cpu[cpu_index()].faults;
     uart_puts_raw(why);
-    for (;;) __asm__ volatile("wfe");
+    pi3_halt();
 }
 
 static uint32_t mirror_alloc(void) {
@@ -399,7 +400,7 @@ static void register_guest_pt(uint64_t pt_pa, uint8_t role, uint8_t root_slot, u
             uart_puts_raw("[SHADOW-MMU] PAGE TABLE LINKED AT TWO ADDRESSES! pa=");
             uart_hex_raw(pt_pa);
             uart_puts_raw("\n");
-            for (;;) __asm__ volatile("wfe");
+            pi3_halt();
         }
         if (m->root_slot != root_slot) m->shared = 1;
         return;
@@ -539,7 +540,7 @@ static uint64_t shadow_root_for_guest(uint64_t guest_ttbr, uint8_t is_ttbr1) {
         bcm_screen_alert();
         ++pi3_stats.cpu[cpu_index()].faults;
         uart_puts_raw("[SHADOW-MMU] OUT OF SHADOW ROOTS!\n");
-        for (;;) __asm__ volatile("wfe");
+        pi3_halt();
     }
     if (free_slot == g_root_count) ++g_root_count;
     uint8_t slot = (uint8_t)free_slot;
@@ -934,7 +935,7 @@ static void lse_hvc_locked(TrapFrame *tf) {
         (ipa & ((kind == 2 ? 2u : 1u)*bytes-1u)) || ipa < PI3_PHYS_BASE || ipa >= PI3_PANIC_PA) {
         ++pi3_stats.cpu[cpu_index()].faults;
         uart_puts_raw("[PI3-SMP] unsupported EL1 atomic "); uart_hex_raw(ipa);
-        for (;;) __asm__ volatile("wfe");
+        pi3_halt();
     }
 #endif
     if (ipa >= 0x40000000ULL || bytes == 0u || bytes > 8u) {

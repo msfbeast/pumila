@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MIT */
 #include "profile.h"
 #include "bcm2837_hw.h"
+#include "card_file.h"
+#include "card_log.h"
 #include "pi3_layout.h"
 #include "sd_disk.h"
 #include "smp.h"
@@ -28,112 +30,54 @@ static struct {
     uint32_t used[2], filling;
     uint64_t due, entered, left; /* the next sample; EL2's last run */
     uint8_t last;
+    char name[16];
 } local[PI3_CPUS];
-static uint32_t file_blocks, next_block; /* 0 blocks: off */
-#define PIECES 32u
-static struct {
-    uint32_t block, lba; /* of the file, of the card */
-} piece[PIECES + 1u];    /* the last one is only an end */
-static uint32_t pieces;
-
-static uint32_t le(const uint8_t *p, unsigned bytes) {
-    uint32_t v = 0;
-    for (unsigned i = bytes; i--;) v = v << 8 | p[i];
-    return v;
-}
-
-static int same(const uint8_t *p, const char *text) {
-    while (*text)
-        if (*p++ != (uint8_t)*text++) return 0;
-    return 1;
-}
-
-/* Finds PROFILE.BIN in the top folder of the FAT32 volume in the card's first partition. READ gets one block.
- * Returns its size in blocks, with where they are in piece[], or 0 if anything is not as expected. */
-uint32_t profile_find(int (*read)(uint32_t lba, uint32_t *to)) {
-    static uint32_t words[128];
-    const uint8_t *const b = (const uint8_t *)words;
-    if (!read(0, words) || b[510] != 0x55u || b[511] != 0xaau || b[446 + 4] != 0x0cu) return 0;
-    const uint32_t volume = le(b + 446 + 8, 4);
-    if (!read(volume, words) || !same(b + 82, "FAT32   ") || le(b + 11, 2) != 512u || !b[13]) return 0;
-    const uint32_t sectors = le(b + 32, 4), per_cluster = b[13], fat = volume + le(b + 14, 2), data = fat + b[16] * le(b + 36, 4);
-    uint32_t cluster = le(b + 44, 4), start = 0, size = 0;
-#define NEXT(c) (read(fat + (c) / 128u, words) ? words[(c) % 128u] & 0x0fffffffu : 0u)
-    for (unsigned guard = 0; !start && guard < 64u && cluster >= 2u && cluster < 0x0ffffff8u; ++guard) {
-        for (uint32_t s = 0; s < per_cluster && !start; ++s) {
-            if (!read(data + (cluster - 2u) * per_cluster + s, words)) return 0;
-            for (unsigned e = 0; e < 512u; e += 32u) {
-                if (!b[e]) return 0; /* no more entries */
-                if (!same(b + e, "PROFILE BIN") || (b[e + 11] & 0x18u)) continue;
-                start = le(b + e + 20, 2) << 16 | le(b + e + 26, 2);
-                size = le(b + e + 28, 4) / 512u;
-                break;
-            }
-        }
-        if (!start) cluster = NEXT(cluster);
-    }
-    if (start < 2u || size < 2u * HEADER_BLOCKS) return 0;
-    size -= size % per_cluster;
-    const uint32_t clusters = (volume + sectors - data) / per_cluster + 2u;
-    pieces = 0;
-    for (uint32_t i = 0, before = 0; i < size / per_cluster; ++i) {
-        if (start < 2u || start >= clusters) return 0;
-        if (!i || start != before + 1u) {
-            if (pieces == PIECES) return 0;
-            piece[pieces].block = i * per_cluster;
-            piece[pieces++].lba = data + (start - 2u) * per_cluster;
-        }
-        before = start;
-        start = NEXT(start);
-    }
-    piece[pieces].block = size;
-    return read(piece[0].lba, words) && same(b, PROFILE_MAGIC) ? size : 0u;
-#undef NEXT
-}
-
-/* Writes blocks of the file, wherever they are. */
-static int file_write(uint32_t block, uint32_t *from, uint32_t blocks) {
-    if (block >= file_blocks || blocks > file_blocks - block) return 0;
-    for (uint32_t p = 0; p < pieces && blocks; ++p) {
-        if (block >= piece[p + 1u].block) continue;
-        const uint32_t room = piece[p + 1u].block - block, n = blocks < room ? blocks : room;
-        if (!sd_card_write(piece[p].lba + (block - piece[p].block), from, n)) return 0;
-        block += n;
-        from += n * 128u;
-        blocks -= n;
-    }
-    return !blocks;
-}
-
-static int read_one(uint32_t lba, uint32_t *to) { return sd_card_read(lba, to, 1); }
+static CardFile file; /* 0 blocks: off */
+static uint32_t next_block;
 
 void profile_init(void) {
-    file_blocks = profile_find(read_one);
-    uart_puts_raw(file_blocks ? "[PI3-PROFILE] on, blocks " : "[PI3-PROFILE] off: no usable PROFILE.BIN ");
-    uart_hex_raw(file_blocks);
+    card_file_find(&file, "PROFILE BIN", PROFILE_MAGIC);
+    uart_puts_raw(file.blocks ? "[PI3-PROFILE] on, blocks " : "[PI3-PROFILE] off: no usable PROFILE.BIN ");
+    uart_hex_raw(file.blocks);
     uart_puts_raw("\n");
     next_block = HEADER_BLOCKS;
     for (unsigned i = 0; PROFILE_MAGIC[i]; ++i) header.h.magic[i] = PROFILE_MAGIC[i];
     header.h.hz = bcm_ticks_in_ms(1000);
+    card_log_init();
 }
 
+#define ON (file.blocks || card_log_on())
 static uint64_t period(void) { return bcm_ticks_in_ms(1000) / PI3_PROFILE; }
 
 void profile_init_cpu(void) {
-    if (!file_blocks) return;
+    if (!ON) return;
     local[cpu_index()].due = bcm_ticks() + period();
     __asm__ volatile("msr cnthp_cval_el2, %0\nmsr cnthp_ctl_el2, %1\nisb" ::"r"(local[cpu_index()].due), "r"(1ULL));
     TIMER_CTRL |= HYP_TIMER;
 }
 
-/* Reads 8 bytes of the guest kernel's memory, if they are mapped. */
-static uint64_t peek(uint64_t va) {
+uint64_t profile_par(void) {
     uint64_t par;
-    if (va >> 48 != 0xffffu || (va & 0xfffu) > 0xff8u) return 0;
+    __asm__ volatile("mrs %0, par_el1" : "=r"(par));
+    return par;
+}
+
+void profile_set_par(uint64_t par) { __asm__ volatile("msr par_el1, %0" ::"r"(par)); }
+
+/* Where a kernel address is in memory, or 0 if it is not mapped just now. */
+uint64_t profile_guest_pa(uint64_t va) {
+    uint64_t par;
+    if (va >> 48 != 0xffffu) return 0;
     __asm__ volatile("at s1e1r, %1\nisb\nmrs %0, par_el1" : "=r"(par) : "r"(va));
     if (par & 1u) return 0;
     const uint64_t pa = (par & 0x0000fffffffff000ULL) | (va & 0xfffu);
-    if (pa < PI3_PHYS_BASE || pa >= PI3_MEM_TOP) return 0;
+    return pa < PI3_PHYS_BASE || pa >= PI3_MEM_TOP ? 0 : pa;
+}
+
+/* Reads 8 bytes of the guest kernel's memory, if they are mapped. */
+static uint64_t peek(uint64_t va) {
+    const uint64_t pa = (va & 0xfffu) > 0xff8u ? 0 : profile_guest_pa(va);
+    if (!pa) return 0;
     const volatile uint8_t *p = (const volatile uint8_t *)pa; /* a name can start anywhere */
     uint64_t v = 0;
     for (unsigned i = 8; i--;) v = v << 8 | p[i];
@@ -154,19 +98,21 @@ static void name_process(char *to) {
 /* Only when nobody uses the card. A full bank that finds no room stays full, and its samples are counted as dropped. */
 static void save(unsigned cpu, unsigned full) {
     if (!sd_card_try_lock()) return;
-    if (next_block + BANK * 48u / 512u <= file_blocks &&
-        file_write(next_block, (uint32_t *)bank[cpu][full], BANK * 48u / 512u)) {
+    if (next_block + BANK * 48u / 512u <= file.blocks &&
+        card_file_write(&file, next_block, (uint32_t *)bank[cpu][full], BANK * 48u / 512u)) {
         next_block += BANK * 48u / 512u;
         header.h.samples_written += BANK;
-        (void)file_write(0, header.words, HEADER_BLOCKS);
+        (void)card_file_write(&file, 0, header.words, HEADER_BLOCKS);
         local[cpu].used[full] = 0;
     }
     sd_card_unlock();
 }
 
+const char *profile_process(unsigned cpu) { return local[cpu].name; }
+
 void profile_irq(uint64_t pc, uint64_t spsr) {
     const unsigned cpu = cpu_index();
-    if (!file_blocks || !(IRQ_SOURCE & HYP_TIMER)) return;
+    if (!ON || !(IRQ_SOURCE & HYP_TIMER)) return;
     const uint64_t now = bcm_ticks(), due = local[cpu].due;
     const unsigned f = local[cpu].filling;
     if (local[cpu].used[f] < BANK) {
@@ -176,12 +122,14 @@ void profile_irq(uint64_t pc, uint64_t spsr) {
         s->ticks = (uint32_t)(now >> 10);
         s->last = local[cpu].last;
         name_process(s->process);
+        for (unsigned i = 0; i < 16u; ++i) local[cpu].name[i] = s->process[i];
         __asm__ volatile("mrs %0, esr_el1\nmrs %1, elr_el1" : "=r"(s->cause), "=r"(s->from));
     } else {
         __atomic_fetch_add(&header.h.dropped, 1, __ATOMIC_RELAXED);
     }
     if (local[cpu].used[f] == BANK && !local[cpu].used[!f]) local[cpu].filling = !f;
     if (local[cpu].used[!local[cpu].filling] == BANK) save(cpu, !local[cpu].filling);
+    card_log_tick(now);
     local[cpu].due = bcm_ticks() + period();
     __asm__ volatile("msr cnthp_cval_el2, %0\nisb" ::"r"(local[cpu].due));
 }

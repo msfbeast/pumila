@@ -31,6 +31,10 @@ void profile_init(void);     /* once, after sd_disk_init() and with the EL2 MMU 
 void profile_init_cpu(void); /* on each CPU, after vgic_init_cpu() */
 void profile_irq(uint64_t pc, uint64_t spsr);
 void profile_ran(unsigned kind, uint64_t since);
+uint64_t profile_guest_pa(uint64_t va); /* this loses the guest's PAR_EL1: keep it with these two */
+uint64_t profile_par(void);
+void profile_set_par(uint64_t par);
+const char *profile_process(unsigned cpu); /* at its last sample */
 #else
 static inline void profile_init(void) {}
 static inline void profile_init_cpu(void) {}

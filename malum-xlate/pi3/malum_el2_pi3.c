@@ -6,6 +6,7 @@
 #include "vgic_bcm2837.h"
 #include "bcm2837_hw.h"
 #include "sd_disk.h"
+#include "card_log.h"
 #include "profile.h"
 #include "smp.h"
 
@@ -26,6 +27,7 @@ static void uart_putc(char c) {
     while (*fr & (1u << 5)) {}
     *dr = (uint32_t)(unsigned char)c;
     bcm_screen_putc(c);
+    card_log_putc(c);
 }
 
 void uart_puts_raw(const char *s) {
@@ -88,7 +90,7 @@ static _Noreturn void probe_secondary(const TrapFrame *tf) {
     } else {
         uart_puts_raw("[PI3-SMP] unexpected target or entry\n");
     }
-    for (;;) __asm__ volatile("wfe");
+    pi3_halt();
 }
 #endif
 
@@ -145,7 +147,7 @@ void el2_secondary_main(uint64_t cpu_id) {
 #else
     (void)cpu_id;
 #endif
-    for (;;) __asm__ volatile("wfe");
+    pi3_halt();
 }
 
 static uint32_t g_sysreg_logs[PI3_CPUS];
@@ -178,7 +180,7 @@ void el2_handle_unhandled(TrapFrame *tf) {
     uart_puts_raw("[PI3-EL2 UNHANDLED] ESR="); uart_hex_raw(esr);
     uart_puts_raw(" ELR="); uart_hex_raw(tf->elr);
     uart_puts_raw(" FAR="); uart_hex_raw(far); uart_puts_raw("\n");
-    for (;;) __asm__ volatile("wfe");
+    pi3_halt();
 }
 
 static void handle_sync(TrapFrame *tf) {
@@ -297,7 +299,7 @@ static void handle_sync(TrapFrame *tf) {
         } else if (fid == 0x84000008ULL || fid == 0x84000009ULL) {
             bcm_screen_alert();
             uart_puts_raw(fid == 0x84000008ULL ? "\n[PI3-EL2] PSCI SYSTEM_OFF\n" : "\n[PI3-EL2] PSCI SYSTEM_RESET\n");
-            for (;;) __asm__ volatile("wfe");
+            pi3_halt();
         } else {
             if (fid != 0x8300ff01ULL) {
                 uart_puts_raw("[PI3-EL2 HVC/SMC] fid="); uart_hex_raw(fid);
@@ -332,7 +334,7 @@ static void handle_sync(TrapFrame *tf) {
     uart_puts_raw(" ELR="); uart_hex_raw(tf->elr);
     uart_puts_raw(" FAR="); uart_hex_raw(far);
     uart_puts_raw(" HPFAR="); uart_hex_raw(hpfar); uart_puts_raw("\n");
-    for (;;) __asm__ volatile("wfe");
+    pi3_halt();
 }
 
 #ifdef PI3_PROFILE
@@ -344,6 +346,8 @@ static unsigned sync_kind(const TrapFrame *tf) {
     if (ec == 0x24u && (hpfar >> 4 << 12) >= PI3_ARM_IO_BASE) return 64; /* a device, the interrupt controller */
     if (ec == 0x16u && tf->x[0] == PI3_CALL_DISK_READ) return 65;
     if (ec == 0x16u && tf->x[0] == PI3_CALL_DISK_WRITE) return 66;
+    if (ec == 0x16u && tf->x[0] == PI3_CALL_DISK_START) return 70;
+    if (ec == 0x16u && tf->x[0] == PI3_CALL_DISK_WAIT) return 71;
     if (ec == 0x16u && tf->x[0] == 0x77770010ULL) return 67; /* an atomic on a page table */
     if (ec == 0x18u && (esr >> 20 & 3u) == 1u) return 68;    /* TLB maintenance: op0 is 1 */
     return ec;
@@ -386,7 +390,7 @@ void el2_main(void) {
 #ifdef MALUM_PI3_SD
     if (mem_end != 0ULL && mem_end < PI3_MEM_TOP) {
         uart_puts_raw("[PI3-SD] Not enough RAM: this needs a 1 GB Pi 3 with gpu_mem=16 in config.txt. Stopped.\n");
-        for (;;) __asm__ volatile("wfe");
+        pi3_halt();
     }
 #endif
 
@@ -395,6 +399,7 @@ void el2_main(void) {
     bcm_check_payload();
     vgic_init();
     profile_init();
+    sd_disk_report();
     profile_init_cpu();
     el2_setup_cpu(0);
     uart_puts_raw("[PI3-M27-EL2] Shadow MMU + coherent EL2 MMU active; entering vma2 EL1 @ ");

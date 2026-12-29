@@ -1,7 +1,7 @@
 /* IOBlockStorageDevice for the Raspberry Pi 3's SD card. See pi3_disk.hpp.
  *
  * One request at a time, through a buffer of its own: the card is the slow part. A write is on the card when EL2
- * returns, so there is nothing to flush. */
+ * returns, so there is nothing to flush. The thread sleeps while a longer read is under way. */
 
 #include "pi3_disk.hpp"
 #include "malum_platform.hpp"
@@ -41,6 +41,24 @@ Answer call(uint64_t id, uint64_t lba, uint64_t pa, uint64_t count) noexcept {
     return {x0, x1};
 }
 
+void sleep_for(uint64_t us) noexcept {
+    if (us < 50u) us = 50u;
+    if (us > 10000u) us = 10000u;
+    uint64_t ticks = 0u;
+    kpi_nanoseconds_to_absolutetime(us * 1000u, &ticks);
+    if (kpi_assert_wait_deadline(g, kThreadUnint, kpi_mach_absolute_time() + ticks) == kThreadWaiting)
+        (void)kpi_thread_block(nullptr);
+}
+
+bool read_card(uint64_t lba, uint64_t blocks) noexcept {
+    Answer a = call(kStart, lba, g->buffer_pa, blocks);
+    while (a.x0 == 1u) {
+        sleep_for(a.x1);
+        a = call(kWait, 0u, g->buffer_pa, 0u);
+    }
+    return a.x0 == 0u || call(kRead, lba, g->buffer_pa, blocks).x0 == 0u;
+}
+
 const OSMetaClass *blk_getMetaClass(const void *) noexcept {
     return g->meta.as_meta();
 }
@@ -74,7 +92,8 @@ IOReturn blk_io(void *, IOMemoryDescriptor *md, uint64_t lba, uint64_t count, IO
         while (done < total) {
             const uint64_t n = total - done < kPiece ? total - done : kPiece;
             if (write && kpi_IOMemoryDescriptor_readBytes(md, done, g->buffer, n) != n) break;
-            if (call(write ? kWrite : kRead, lba + done / kSector, g->buffer_pa, n / kSector).x0 != 0u) break;
+            const uint64_t at = lba + done / kSector;
+            if (write ? call(kWrite, at, g->buffer_pa, n / kSector).x0 != 0u : !read_card(at, n / kSector)) break;
             if (!write && kpi_IOMemoryDescriptor_writeBytes(md, done, g->buffer, n) != n) break;
             done += n;
         }

@@ -71,3 +71,22 @@ at 3 min 12 s. The time the firmware takes before that was not filmed.
 - After the one-core run the power was cut without a shutdown. The boot files were unchanged and the desktop started
   again.
 - Not tried: a clean shutdown, Calculator on one core, network, and a run longer than 22 minutes.
+
+# Real Raspberry Pi 3: logged runs, 28 and 29 Dec 2026
+
+The same board on four cores, with the library atomics, the profiler and the log. One run each. Seconds after the kernel
+started, as the profiler first saw each program; it shows on the screen a little later.
+
+| Run | Changed | Dock | Wallpaper program | Length | Faults |
+|---|---|---|---|---|---|
+| 1 | supply too weak: 600 MHz for about 110 of the first 170 s | 177 | 202 | 67 min | 0 |
+| 2 | the screen on its own USB cable: full power | 127 | 156 | 5 min | 0 |
+| 4 | card reads by DMA, 25 MHz (50 MHz refused with the high speed bit) | 127 | 140 | 12 min | 0 |
+| 5 | card at 41.7 MHz without that bit | 113 | 138 | 7 min | 0 |
+
+- Run 3 left no log: DMA into a buffer that was not on a cache line, which QEMU cannot show. Fixed before run 4.
+- Card reads took 133 s of processor time in run 2 and 4 s in run 4.
+- Calculator took about 60, 72 and 77 s in runs 1, 4 and 5. WindowServer keeps one core busy with drawing meanwhile.
+- In runs 1 and 2 the profiler's own search for its files delayed the kernel by almost 48 s. That is fixed.
+- Memory: about 530 MB used by macOS and programs. No swap was used in runs 1, 2 and 5; 16 MB in run 4.
+- No comparison with the first filmed runs was made: those have no log. A clean shutdown has still not been seen.

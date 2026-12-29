@@ -18,6 +18,9 @@ static inline uint64_t bcm_ticks_in_ms(uint64_t ms) {
 
 /* The rate of a firmware clock in Hz, or 0. Call with the EL2 MMU off. */
 uint32_t bcm_clock_rate(uint32_t id);
+#ifdef PI3_PROFILE /* one property with a 32-bit value, with the EL2 MMU on; one CPU at a time */
+int bcm_property_live(uint32_t tag, uint32_t value, uint32_t out[2]);
+#endif
 
 /* Route the PL011 to GPIO 14/15 (header pins 8 and 10) at 115200 8N1. Call before the EL2 MMU is on. */
 void bcm_uart_init(void);

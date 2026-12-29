@@ -4,9 +4,10 @@
 
   profile.py make FOLDER OUT [--cpus 4] [--hz 200] [--megabytes 64]   from the card's boot files in FOLDER
   profile.py read PROFILE.BIN [--kernel KC] [--from S] [--to S]       where the time went
+  profile.py log LOG.TXT                                              the readable log, without its empty end
 
-"make" writes kernelp.img, configp.txt and PROFILE.BIN. The kernel and everything else stay the card's own. Copy
-PROFILE.BIN first, to a card with room for it, and start with configp.txt in place of config.txt."""
+"make" writes kernelp.img, configp.txt, PROFILE.BIN and LOG.TXT. The kernel and everything else stay the card's own. Copy
+the last two first, to a card with room for it, and start with configp.txt in place of config.txt."""
 
 from __future__ import annotations
 
@@ -24,6 +25,8 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE.parents[1])]
 
 MAGIC = b"MALUM PI3 PROFILE 2\n"
+LOG_MAGIC = b"MALUM PI3 LOG\n"  # card_log.h
+MSGBUF = struct.pack("<4I", 0x063061, 0x20000, 0, 0)  # the kernel's message buffer, before it starts
 KERNEL = 0xFFFFFE0007004000  # where the start of the kernelcache is in memory
 WFI = bytes.fromhex("7f2003d5")
 CAUSES = {0x00: "missing instruction", 0x07: "vector unit", 0x15: "system call", 0x18: "system register", 0x20: "code page fault",
@@ -39,7 +42,8 @@ OURS = (
 HEADER = struct.Struct("<32s4Q")
 KINDS = {0x01: "WFI/WFE", 0x16: "HVC, other", 0x17: "SMC", 0x18: "page table base and other registers", 0x20: "code fault",
          0x24: "page table write", 0x32: "single step", 64: "interrupt controller", 65: "card read", 66: "card write",
-         67: "atomic on a page table", 68: "TLB maintenance", 69: "interrupt"}  # fmt: skip
+         67: "atomic on a page table", 68: "TLB maintenance", 69: "interrupt",
+         70: "card read, started", 71: "card read, looked after"}  # fmt: skip
 
 
 def make(args: argparse.Namespace) -> None:
@@ -57,7 +61,11 @@ def make(args: argparse.Namespace) -> None:
         parts = sd.manifest_header([("kernel files", boot.PHYS_BASE, len(data), zlib.crc32(data))])
         (work / "sd_manifest.h").write_text(parts.replace(sd.PAYLOAD, payload.name) + "#define PI3_SD_SCREEN 1\n")
         flags = ["-DMALUM_PI3_SD", f"-I{work}", f"-DPI3_CPUS={args.cpus}", "-DPI3_STATS", "-DPI3_DISK_WRITE"]
+        flags += [f"-DPI3_MSGBUF={message_buffer(data, boot):#x}ULL"]
         flags += ["-DPI3_DISK_CALLS", f"-DPI3_DISK_BYTES={args.disk_bytes}ULL", f"-DPI3_DISK_LBA={card.DISK_LBA}ULL"]
+        flags += ["-DPI3_DISK_FAST=1"] if args.fast_disk else []
+        flags += [f"-DPI3_DISK_TEST_US={args.test_disk}u"] if args.test_disk else []
+        flags += [f"-DPI3_DISK_TEST_REFUSE={args.test_refuse}u"] if args.test_refuse else []
         boot.build_el2(work, "kernelp.img", (*flags, f"-DPI3_PROFILE={args.hz}u"))
         shutil.copyfile(work / "kernelp.img", args.out / "kernelp.img")
         shutil.copyfile(work / "el2_symbols.json", args.out / "el2_symbols.json")
@@ -65,6 +73,16 @@ def make(args: argparse.Namespace) -> None:
     with open(args.out / "PROFILE.BIN", "wb") as f:
         f.write(MAGIC)
         f.truncate(args.megabytes << 20)
+    (args.out / "LOG.TXT").write_bytes(LOG_MAGIC.ljust(args.log_megabytes << 20, b"\n"))
+
+
+def message_buffer(payload: bytes, boot) -> int:
+    """The address of the kernel's message buffer, in the boot files' payload."""
+    start = boot.KC_PA - boot.PHYS_BASE
+    at = payload.find(MSGBUF, start)
+    if at < 0 or payload.find(MSGBUF, at + 1) >= 0:
+        sys.exit("cannot tell where this kernel keeps its messages")
+    return KERNEL + at - start
 
 
 def kernel_symbols(path: Path) -> dict[int, str]:
@@ -181,22 +199,34 @@ def read(args: argparse.Namespace) -> None:
             )
 
 
+def show_log(args: argparse.Namespace) -> None:
+    data = args.file.read_bytes()
+    if not data.startswith(LOG_MAGIC):
+        sys.exit("not a log of this kind")
+    print(data[512:].rstrip(b"\n").decode("ascii", "replace"))  # the first block holds only the magic
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="what", required=True)
-    m, r = sub.add_parser("make"), sub.add_parser("read")
+    m, r, t = sub.add_parser("make"), sub.add_parser("read"), sub.add_parser("log")
+    t.add_argument("file", type=Path)
     m.add_argument("folder", type=Path)
     m.add_argument("out", type=Path)
     m.add_argument("--cpus", type=int, default=4, choices=(1, 4))
     m.add_argument("--hz", type=int, default=200)
     m.add_argument("--megabytes", type=int, default=64)
+    m.add_argument("--log-megabytes", type=int, default=8)
+    m.add_argument("--fast-disk", action="store_true", help="try DMA and 50 MHz for the card, see sd_disk.c")
+    m.add_argument("--test-refuse", type=int, help="in QEMU: this many of the faster ways give wrong data")
+    m.add_argument("--test-disk", type=int, help="in QEMU: every read takes this many microseconds, some fail")
     m.add_argument("--disk-bytes", type=int, default=12 << 30)
     r.add_argument("file", type=Path)
     r.add_argument("--kernel", type=Path)
     r.add_argument("--from", dest="start", type=float, default=0)
     r.add_argument("--to", dest="end", type=float, default=1e9)
     args = ap.parse_args()
-    (make if args.what == "make" else read)(args)
+    {"make": make, "read": read, "log": show_log}[args.what](args)
 
 
 if __name__ == "__main__":
