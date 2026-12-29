@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Graft · macOS on a Raspberry Pi 3</title>
+<meta name="description" content="Graft explores older Raspberry Pi boards. Watch macOS 27.2.1 boot on a Raspberry Pi 3 Model B with 1 GB of RAM. A hardware experiment by Sajid Khan, built on Project Malum.">
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body id="top">
+<header><div class="wrap bar">
+<a class="brand" href="#top"><img width="30" height="30" alt="" src="mark.svg">Graft</a>
+<nav aria-label="Main"><a href="#boards">Boards</a><a href="#timeline">Timeline</a><a href="#now">In progress</a><a href="#results">Demo</a><a href="#port">Engineering</a><a href="#build">Build notes</a></nav>
+<a class="source" data-file="" href="../README.md"><b aria-hidden="true">&lt;/&gt;</b> Source <span aria-hidden="true">↗</span></a>
+</div></header>
+<main>
+<section class="wrap hero">
+<div>
+<p class="label"><i></i> New life for old silicon.</p>
+<h1>macOS on a<br>Raspberry <br><em>Pi 3.</em></h1>
+<p class="intro">My $35 board from 2016 boots straight into macOS 27.2.1. Four cores, 1 GB of RAM and a desktop drawn entirely on the CPU.</p>
+<div class="actions"><a class="play" href="demo.mp4" id="watch" data-start="0"><span aria-hidden="true">▶</span> Watch demo <small>0:45</small></a>
+<a class="under" href="#boards">Explore boards ↓</a></div>
+<p class="origin">Experimental port built on <a href="https://github.com/Cam396/ProjectMalum">Project Malum</a> by Cam396 and contributors.</p>
+</div>
+<figure><a class="reveal" href="demo.mp4#t=5" data-start="5" aria-label="See the real board at 5 seconds"><img width="560" height="430" src="board.svg" alt="Illustration of the Pi 3 wired to an HDMI display showing the macOS desktop."></a><figcaption>Fig. 01 &nbsp; / &nbsp; Model B + 5″ HDMI display</figcaption></figure>
+</section>
+<div class="strip"><dl class="wrap specs">
+<div><dt>Processor</dt><dd>4 × Cortex-A53</dd></div><div><dt>Memory</dt><dd>1 GB RAM</dd></div><div><dt>Storage</dt><dd>16 GB microSD</dd></div><div><dt>Display</dt><dd>800 × 480</dd></div>
+</dl></div>
+<section id="boards" class="wrap split revival">
+<div>
+<p class="label">Board guide &nbsp; / &nbsp; December 2026</p>
+<h2>One more life for<br>an old Pi.</h2>
+<p>I’ve had this Pi 3 for nearly ten years. It’s seen me grow up, break things and learn how to put them back together. I wanted to see what else it could do.</p>
+<img src="family.svg" width="440" height="154" alt="Illustrations of two full-size Pi boards and a compact Pi Zero." loading="lazy">
+<p class="method">Graft starts with the parts old boards share. If the CPU and memory layout match, I can try reusing the code that translates instructions and maps memory. Then each board has to prove it can boot, read storage, draw a frame and take input.</p>
+<a class="under" href="https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#raspberry-pi-revision-codes">Check your board revision ↗</a>
+</div>
+<div class="boardlist">
+<h3>Which Pi do you have?</h3>
+<p>Only the Pi 3 Model B has reached the desktop here. Select a board to see what carries over and what still needs testing.</p>
+<details name="board" open>
+<summary>Pi 3 Model B <small class="proven">Demonstrated</small></summary>
+<p class="stamp">1 GB · BCM2837 · Revision a02082</p>
+<p>The original test board. Both one and four cores reached Finder from a 16 GB microSD card. WindowServer draws on the CPU. Networking and accelerated graphics are still missing.</p>
+<a class="clip" href="demo.mp4#t=5" data-start="5">▶ &nbsp; See the board &nbsp; 0:05</a>
+</details>
+<details name="board">
+<summary>Pi 3 Model B+ <small>Next candidate</small></summary>
+<p class="stamp">1 GB · BCM2837B0</p>
+<p>The closest match. I’d start with the existing memory layout and single-core boot, then check the firmware, clocks, USB hub and four-core startup on a real B+.</p>
+</details>
+<details name="board">
+<summary>Pi 2 Model B <small>Revision matters</small></summary>
+<p class="stamp">1 GB · Revisions 1.2 and 1.3</p>
+<p>The surprise is inside. Later Pi 2 boards have the same 64-bit Cortex-A53 core family as the Pi 3. They’re candidates for a first boot. Revisions 1.0 and 1.1 have 32-bit CPUs and cannot run this ARM64 port.</p>
+<a class="under" href="https://www.raspberrypi.com/products/raspberry-pi-2-model-b/">Identify the 64-bit versions ↗</a>
+</details>
+<details name="board">
+<summary>Compute Module 3 / 3+ <small>Untested</small></summary>
+<p class="stamp">1 GB · BCM2837 family</p>
+<p>The processor and memory are familiar. Boot storage and the carrier board determine how the module connects to a display, USB devices and a disk. A Lite module with a microSD carrier would be a useful first test.</p>
+</details>
+<details name="board">
+<summary>Zero 2 W / Pi 3 A+ <small>Memory limit</small></summary>
+<p class="stamp">512 MB · Cortex-A53</p>
+<p>The current framebuffer and panic log sit beyond the end of RAM on these boards. I’d have to move them and shrink the memory budget. A shell would be the first milestone. A desktop is an open question.</p>
+</details>
+<details name="board">
+<summary>Pi 4 / 400 / CM4 <small>Separate port</small></summary>
+<p class="stamp">BCM2711 · Cortex-A72</p>
+<p>There’s room to reuse parts of the desktop and translation work. The address map, interrupt controller and peripheral drivers need a separate bring-up before the image can boot.</p>
+</details>
+<details name="board">
+<summary>Pi 1 / Zero / Zero W <small>32-bit only</small></summary>
+<p>These CPUs cannot execute the 64-bit ARM code in this build. The Zero 2 W is a different board with a 64-bit CPU.</p>
+</details>
+</div>
+</section>
+<section id="timeline" class="wrap journal">
+<div class="index">
+<p class="label">01 / Development timeline</p>
+<h2>From a prompt<br>to a desktop.</h2>
+<p>It took about a day to go from cloning Project Malum to seeing Finder on my Pi. Getting there meant solving a different problem at each boot.</p>
+<div class="jump" aria-label="Timeline shortcuts">
+<a href="#first">27 Dec <span>First boot</span></a>
+<a href="#desktop">28 Dec <span>Desktop</span></a>
+<a href="#now">29 Dec <span>In progress</span></a>
+<a href="#next">Next <span>Planned</span></a>
+</div>
+</div>
+<div class="rail">
+<article id="first">
+<p class="stamp">27 Dec 2026 &nbsp; / &nbsp; Board + QEMU</p>
+<h3>The Pi reaches a shell</h3>
+<p>The first sign of life on the real board was a root prompt over HDMI. The Pi’s Cortex-A53 cores needed help with memory pages and instructions that macOS takes for granted.</p>
+<code class="prompt">localhost:/ root# <b aria-hidden="true"></b></code>
+</article>
+<article>
+<p class="stamp">27 Dec &nbsp; / &nbsp; QEMU</p>
+<h3>Four cores wake up</h3>
+<p>After bringing up a second core, I got all four to the Recovery screen in the emulator. A black Language Chooser window and trails of old pointers made the next problem obvious. The compositor was skipping parts of the frame.</p>
+</article>
+<article id="desktop">
+<p class="stamp">28 Dec 2026 &nbsp; / &nbsp; Disk image</p>
+<h3>A 32 GiB image meets a 16 GB card</h3>
+<p>I compressed the system caches and trimmed the image to 12 GiB. The wallpaper went black. A file trace led back to two things I’d removed, RawCamera.bundle and the system Video folder. Restoring both brought the bridge back.</p>
+</article>
+<article>
+<p class="stamp">28 Dec &nbsp; / &nbsp; Physical Pi 3</p>
+<h3>Finder on the five-inch screen</h3>
+<p>Both one-core and four-core boots reached the desktop. With four cores, I opened Finder, browsed Applications and waited a minute and a half for Calculator. Seven times four gave me 28.</p>
+<a class="clip" data-start="26" href="demo.mp4#t=26">▶ &nbsp; See Calculator &nbsp; 0:26</a>
+</article>
+<article>
+<p class="stamp">28 Dec &nbsp; / &nbsp; Power and profiling</p>
+<h3>Why the clock fell to 600 MHz</h3>
+<p>Eleven of 403 samples in a later profiling run showed low voltage and half the usual CPU frequency. With separate display power, all 30 readings in a second boot were near 1.2 GHz with no power warnings.</p>
+<p class="aside">These were separate runs. Power delivery was one of several things that changed.</p>
+</article>
+<article class="current">
+<p class="stamp">29 Dec 2026 &nbsp; / &nbsp; Local source preview</p>
+<h3>A clean checkout for review</h3>
+<p>The exported source passed the local test suite, and a fresh copy boots to a shell in QEMU. The remaining build work is to document and automate how the desktop, CPU plug-in and matching boot files fit together.</p>
+<a class="under" href="#now">See what’s in progress ↓</a>
+</article>
+</div>
+</section>
+<section id="now" class="work">
+<div class="wrap">
+<p class="label">02 / In progress &nbsp; · &nbsp; 29 Dec 2026</p>
+<h2>What I’m working on.</h2>
+<p class="lede">The first goal is to spend less time waiting for apps to open. These experiments are separate from the desktop shown in the video.</p>
+<div class="experiment">
+<div>
+<p class="stamp">CPU &nbsp; / &nbsp; QEMU tests</p>
+<h3>Fewer trips into the kernel</h3>
+<p>macOS uses instructions like CAS and LDADD to coordinate work across cores. The Pi 3 lacks them. Handling each one as an exception adds up to millions of interruptions during boot.</p>
+<p>I’m testing faster equivalents in the kernel and shared libraries. The library changes account for most of the improvement in this emulator test.</p>
+<p><b>Next test</b> &nbsp; Compare the combined build on the real Pi with the same power supply, card and display. Keep the original single-core boot as a fallback.</p>
+</div>
+<div class="plot">
+<div class="plothead"><h4>Time to wallpaper</h4><div role="group" aria-label="Emulated core count" class="switch" hidden><button type="button" data-cpu="1" aria-pressed="false">1 core</button><button type="button" data-cpu="4" aria-pressed="true">4 cores</button></div></div>
+<p class="axis">QEMU · Minutes and seconds · Shorter is faster</p>
+<div class="bars" aria-live="polite">
+<div>Original <strong>19:39</strong><meter min="0" max="1179" value="1179"></meter></div>
+<div>Kernel only <strong>18:07</strong><meter min="0" max="1179" value="1087"></meter></div>
+<div>Libraries only <strong>13:54</strong><meter min="0" max="1179" value="834"></meter></div>
+<div>Combined <strong>13:17</strong><meter min="0" max="1179" value="797"></meter></div>
+</div>
+<p class="finding">Four cores · 6 min 22 s saved in this run.</p>
+<details><summary>How to read the results</summary><p>One instrumented QEMU boot per configuration, with multiple guests sharing the host. The finish line was visible wallpaper. Host load and profiling overhead affect the times. Separate single-core repeats without instrumentation gave much closer results for the library and combined builds, 18:08 and 17:57. The library build has since run on the board for 67 minutes without a fault, but I have no before-and-after there yet. <a class="under" data-file="malum-xlate/pi3/desktop_image/RESULTS.md" href="../malum-xlate/pi3/desktop_image/RESULTS.md">See the measurements ↗</a></p></details>
+</div>
+</div>
+<div class="tracks">
+<article><p class="stamp">Storage / Physical Pi 3</p><h3>Waiting less on microSD</h3><p>The CPU now does other work while a card read is in progress. At every start the driver checks 1 MiB against the slower path before using faster transfers. On my board the card went from 8.8 to 13.8 MB/s, and the Dock started 14 seconds sooner. One run each. It is off by default.</p></article>
+<article><p class="stamp">GPU / Research</p><h3>Testing VideoCore IV</h3><p>A separate experiment targets pixel conversion on the GPU. In a replay of one early frame, conversion was a small fraction of the work. I need correct pixels from the physical GPU and a measurable gain before using it for the desktop.</p></article>
+<article><p class="stamp">Source / In review</p><h3>Making the build repeatable</h3><p>Input checks, safer temporary images and a clean export are in place. The milestone is a second developer reaching Finder from their own compatible inputs, without my working directory.</p></article>
+</div>
+<div id="next"><b>Planned</b><span>Repeated cold boots and clean shutdown</span><span>Ethernet bring-up</span><span>More display modes</span></div>
+</div>
+</section>
+<section class="dark" id="results"><div class="wrap">
+<p class="label">03 / Hardware demo &nbsp; · &nbsp; 28 Dec 2026</p>
+<h2>Watch the real board.</h2>
+<div class="evidence">
+<div><a class="film" data-start="0" href="demo.mp4" aria-label="Play the 45-second hardware demonstration"><img src="desktop.jpg" alt="macOS wallpaper and Dock on the Pi’s five-inch HDMI display." width="1080" height="810" loading="lazy"><span aria-hidden="true">▶</span></a>
+<div class="chapters"><a data-start="5" href="demo.mp4#t=5">0:05 &nbsp; Board</a><a data-start="18" href="demo.mp4#t=18">0:18 &nbsp; Boot</a><a data-start="30" href="demo.mp4#t=30">0:30 &nbsp; Finder</a><a data-start="38" href="demo.mp4#t=38">0:38 &nbsp; HDMI</a></div></div>
+<div><p class="stamp">Four cores &nbsp; / &nbsp; Filmed run</p>
+<div class="timing"><strong>2:35</strong><span>Dock appears</span></div>
+<div class="timing"><strong>3:25</strong><span>Wallpaper appears</span></div>
+<div class="timing"><strong>90 s</strong><span>Calculator opens after a click</span></div>
+<p class="fine">Approximate times from the original recording. Boot timings start at kernel entry and exclude firmware loading. The film speeds up boot. Low-voltage warnings appeared later in this run.</p>
+<a class="under" data-file="malum-xlate/pi3/desktop_image/RESULTS.md" href="../malum-xlate/pi3/desktop_image/RESULTS.md">Read the test record ↗</a></div>
+</div></div></section>
+<section id="port" class="wrap split">
+<div><p class="label">04 / Engineering</p><h2>What changed<br>from Malum?</h2>
+<p>Cameron Payne and the <a href="https://github.com/Cam396/ProjectMalum">Project Malum contributors</a> built the Pi 5 port and its Metal driver. I started with their boot code, translator and renderer. The older board needed a different way to do all three jobs.</p>
+<p class="by">Sajid Khan &nbsp;·&nbsp; <a href="https://x.com/msfbeast007/status/2137542412872663388">Launch thread ↗</a></p></div>
+<div class="notes">
+<h3>Memory translation</h3><p>macOS expects 16 KiB pages. A small hypervisor maps each one onto four 4 KiB pages the Pi 3 can handle.</p>
+<div class="pages" aria-label="One 16 KiB guest page maps to four 4 KiB pages"><b>16 KiB</b> → <span>4 KiB</span><span>4 KiB</span><span>4 KiB</span><span>4 KiB</span></div>
+<h3>Getting cores to talk</h3><p>The Pi 3’s interrupt controller differs from the one macOS expects. The port translates timer events and uses local mailboxes so one core can wake another.</p>
+<h3>Drawing the desktop</h3><p>WindowServer needs a Metal device. A CPU-only plug-in draws windows, shadows and wallpaper, then the display driver copies the result to the HDMI framebuffer. Apps don’t get a general-purpose Metal device.</p>
+</div>
+</section>
+<section class="wrap split" id="build"><div><p class="label">05 / Build notes</p><h2>Try the source.</h2><p>This is a developer preview. There’s no downloadable macOS image or one-click installer. A fresh clone still needs separately prepared desktop inputs.</p>
+<a class="under" data-file="PI3_README.md" href="../PI3_README.md">Pi 3 engineering guide ↗</a></div>
+<div class="faq">
+<details><summary>Why Graft?</summary><p>A graft joins a new branch to an established tree. I took the work Cameron and the Malum contributors did for the Pi 5 and adapted it to my decade-old Pi 3.</p></details>
+<details open><summary>What can I run today?</summary>
+<p>From the repository root, run the host tests and check the tracked files. These steps require Python 3.11+, Make, Git and a suitable Clang toolchain. With Apple’s restore file, which you download yourself, the engineering guide takes you to a root shell in QEMU or on a board. The desktop still needs a prepared disk.</p>
+<pre><code>make test
+make audit</code></pre></details>
+<details><summary>What does a desktop build need?</summary><p>An APFS Mac, compatible Apple inputs for build 26B131, a prepared desktop and cryptex, matching kernels, trust cache, system volume UUID and Pi firmware. Use disposable copies. The guide covers the available stages and gaps.</p></details>
+<details><summary>What works on the board?</summary><p>Single-core and four-core configurations reached Finder, the Dock and wallpaper. A wired USB mouse worked. Keep the single-core configuration as a fallback. The 12 GiB desktop fits on the tested 16 GB card with its boot partition.</p></details>
+<details><summary>What has passed a stress test?</summary><p>In QEMU, four cores completed 97 rounds over 30 minutes on a RAM disk. With the desktop open, the separate workload ran for 10 minutes. Both reported zero faults. On the board, the longest desktop session so far is 67 minutes with no faults. That was ordinary use, not a stress test.</p></details>
+<details><summary>How did I use AI tools?</summary><p>Antigravity helped bring up the kernel in emulation. Claude Code worked on the desktop and the physical board. Codex worked on multicore support, memory faults and performance experiments. All three built on Malum’s existing code.</p></details>
+<details><summary>What’s still missing?</summary><p>There’s no network or GPU acceleration in this build. Audio, Bluetooth and clean shutdown on hardware remain unverified. Use a spare card and keep personal data off the machine. The port changes platform security checks.</p></details>
+</div></section>
+</main>
+<footer><div class="wrap"><img width="30" height="30" alt="" src="mark.svg"><p>Graft by <b>Sajid Khan</b> · Built on <a href="https://github.com/Cam396/ProjectMalum">Project Malum ↗</a> by Cameron Payne (Cam396) and contributors.<br>Independent of Apple and Raspberry Pi. Apple software is not included.</p><a href="#top">Back to top ↑</a></div></footer>
+<dialog aria-labelledby="film"><div class="filmbar"><strong id="film">Pi 3 Model B &nbsp; / &nbsp; Hardware demo</strong><form method="dialog"><button aria-label="Close video">Close ×</button></form></div>
+<video controls muted playsinline preload="none" poster="desktop.jpg" src="demo.mp4" aria-label="Silent, captioned footage of the screen flipping over to reveal the Raspberry Pi, then the desktop and applications."></video></dialog>
+<script>
+const dialog = document.querySelector('dialog');
+const video = document.querySelector('video');
+for (const link of document.querySelectorAll('[data-start]')) {
+  link.addEventListener('click', event => {
+    if (!dialog.showModal || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    dialog.showModal();
+    video.currentTime = Number(link.dataset.start);
+    video.play().catch(() => { video.controls = true; });
+  });
+}
+dialog.addEventListener('close', () => video.pause());
+
+const controls = document.querySelector('.switch');
+const samples = {1: [2606, 2211, 1744, 2183], 4: [1179, 1087, 834, 797]};
+controls.hidden = false;
+for (const button of controls.querySelectorAll('button')) {
+  button.addEventListener('click', () => {
+    const cores = button.dataset.cpu;
+    const times = samples[cores];
+    for (const option of controls.children) option.setAttribute('aria-pressed', String(option === button));
+    document.querySelectorAll('.bars div').forEach((row, index) => {
+      const seconds = times[index];
+      const bar = row.querySelector('meter');
+      bar.max = times[0];
+      bar.value = seconds;
+      row.querySelector('strong').textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+    });
+    document.querySelector('.finding').textContent = cores === '4'
+      ? 'Four cores · 6 min 22 s saved in this run.'
+      : 'One core · Libraries alone were fastest in this run.';
+  });
+}
+</script>
+</body>
+</html>

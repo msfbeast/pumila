@@ -25,6 +25,9 @@ help:
 	@echo "  make sdcard        Build the boot files for a physical Pi 3 in build/sdcard (CONSOLE=serial or screen)"
 
 test:
+	$(PYTHON) -m unittest discover -s tests -p test_pi3_clock.py -v
+	$(PYTHON) -m unittest discover -s tests -p test_pi3_lse_fast.py -v
+	$(PYTHON) -m unittest discover -s tests -p test_cpu_sums.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_xlate.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_crypto.py -v
 	$(PYTHON) -m unittest discover -s tests -p test_pi3_simd.py -v

@@ -17,6 +17,7 @@ import shutil
 import struct
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 
 import boot_vma2_pi3_qemu as base
@@ -40,7 +41,7 @@ Project Malum: the macOS desktop on a Raspberry Pi 3
 ====================================================
 Contains Apple software. Do not share this card or its files.
 
-Needs: Raspberry Pi 3B or 3B+ (1 GB), this card, an HDMI screen (800x480) and a USB mouse.
+Needs: Raspberry Pi 3 Model B (3B+ untested) (1 GB), this card, an HDMI screen (800x480) and a USB mouse.
 
 config.txt starts one core. For four cores, which start much sooner: rename config.txt to config1.txt and
 config4.txt to config.txt. To go back, undo that.
@@ -49,8 +50,8 @@ What you should see: a blinking green light, white capitals (Malum's own checks)
 text ends in a black screen with a pointer. The menu bar, Dock and wallpaper follow, minutes later. In an emulator the
 desktop took about a quarter of an hour on four cores and most of an hour on one; a real Pi may differ a lot.
 
-Text on red means Malum has stopped: take a photo of it. After Apple menu > Shut Down it says PSCI SYSTEM_OFF, and
-then it is safe to pull the plug. Do shut down first: macOS writes to this card.
+Text on red means Malum has stopped: take a photo of it. Use Apple menu > Shut Down first.
+A clean shutdown on hardware is unverified. Avoid removing power during writes. Keep a backup.
 """
 
 
@@ -150,9 +151,28 @@ def digest_of(card, lba: int, size: int) -> str:
     card.seek(lba * SECTOR)
     while size:
         chunk = card.read(min(size, 4 << 20))
+        if not chunk:
+            raise EOFError("short card image during verification")
         digest.update(chunk)
         size -= len(chunk)
     return digest.hexdigest()
+
+
+def publish(outputs: list[tuple[Path, Path]]) -> None:
+    """Link verified files on the same filesystem, image last. Never replace a destination."""
+    linked = []
+    try:
+        for src, dest in outputs:
+            os.link(src, dest)
+            linked.append((src, dest))
+    except BaseException:
+        for src, dest in reversed(linked):
+            try:
+                if os.path.samestat(src.stat(), dest.lstat()):
+                    dest.unlink()
+            except FileNotFoundError:
+                continue
+        raise
 
 
 def main() -> None:
@@ -169,29 +189,44 @@ def main() -> None:
     )
     ap.add_argument("--serial", action="store_true", help="macOS's console on serial, not on the screen (for tests)")
     args = ap.parse_args()
-    if args.out.exists():
-        ap.error(f"{args.out} exists")  # a device in /dev always does
+    symbols = {n: args.out.with_suffix(f".symbols{n}.json") for n in (1, 4)}
+    metadata = args.out.with_suffix(".json")
+    targets = [args.out, metadata, *symbols.values()]
+    if len(set(targets)) != len(targets):
+        ap.error("the output image must have a distinct name from its metadata")
+    for target in targets:
+        if target.exists() or target.is_symlink():
+            ap.error(f"{target} exists")
+    for source in (args.disk, args.kc, args.kc4, args.trustcache, args.root_volume):
+        if not source.is_file() or not source.stat().st_size:
+            ap.error(f"expected a nonempty regular file: {source}")
     disk_bytes = args.disk.stat().st_size
-    if disk_bytes % SECTOR:
-        ap.error("the desktop image is not a whole number of blocks")
+    if disk_bytes % SECTOR or DISK_LBA + disk_bytes // SECTOR > 1 << 32:
+        ap.error("the desktop image must fit the partition table in whole sectors")
     base.TC_DEFAULT = args.trustcache
     root_volume = args.root_volume.read_text().strip()
+    try:
+        if str(uuid.UUID(root_volume)) != root_volume.lower():
+            ap.error("expected a hyphenated System volume UUID")
+    except ValueError:
+        ap.error("invalid System volume UUID")
 
     with tempfile.TemporaryDirectory(prefix="card-", dir=args.out.resolve().parent) as td:
         work, files = Path(td), Path(td, "files")
         files.mkdir()
+        outputs = []
         for cpus, kc in ((1, args.kc), (4, args.kc4)):
             boot_files(
                 work / f"cpus{cpus}", files, kc, cpus, disk_bytes, root_volume, args.serial, args.library_atomics
             )
-            shutil.copyfile(work / f"cpus{cpus}/el2_symbols.json", args.out.with_suffix(f".symbols{cpus}.json"))
+            outputs.append((work / f"cpus{cpus}/el2_symbols.json", symbols[cpus]))
         (files / "README.txt").write_text(README)
         if missing := sd.copy_firmware(args.firmware, files):
             raise SystemExit(f"{', '.join(missing)} not found in {args.firmware}")
         fat_volume(work / "fat.img", files)
 
-        part = args.out.with_name(args.out.name + ".part")
-        with open(part, "w+b") as card:
+        part = work / "card.img"
+        with open(part, "x+b") as card:
             card.truncate(DISK_LBA * SECTOR + disk_bytes)
             card.write(mbr(disk_bytes // SECTOR, os.urandom(4)))
             fat = copy_into(card, work / "fat.img", FAT_LBA, FAT_LBA * SECTOR)
@@ -199,12 +234,13 @@ def main() -> None:
             card.flush()
             if digest_of(card, FAT_LBA, FAT_SECTORS * SECTOR) != fat or digest_of(card, DISK_LBA, disk_bytes) != disk:
                 raise SystemExit("the card image does not hold what was copied into it")
-        os.rename(part, args.out)
         names = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in sorted(files.iterdir())}
-    report = dict(
-        size=args.out.stat().st_size, disk_lba=DISK_LBA, disk_bytes=disk_bytes, disk_sha256=disk, files=names
-    )
-    args.out.with_suffix(".json").write_text(json.dumps(report, indent=2) + "\n")
+        report = dict(
+            size=part.stat().st_size, disk_lba=DISK_LBA, disk_bytes=disk_bytes, disk_sha256=disk, files=names
+        )
+        manifest = work / "manifest.json"
+        manifest.write_text(json.dumps(report, indent=2) + "\n")
+        publish([*outputs, (manifest, metadata), (part, args.out)])
     print(f"[PI3-CARD] {args.out}: {report['size']} bytes, desktop at block {DISK_LBA}, sha256 {disk}")
     print("[PI3-CARD] " + ", ".join(names))
 

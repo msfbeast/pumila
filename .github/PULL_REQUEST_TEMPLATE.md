@@ -12,7 +12,7 @@ Distinguish **host**, **emulator**, **CI**, and **physical-board** results. Reco
 
 - [ ] Host checks (`./scripts/check.sh`):
 - [ ] Emulator / CI checks:
-- [ ] Physical Raspberry Pi 5 verification (include boot ID, firmware/clocks, and raw telemetry if applicable; state "Not run — reason" if unavailable):
+- [ ] Physical Pi 3 Model B verification and Pi 5 regression checks where applicable (include boot ID, firmware/clocks, and raw telemetry if applicable; state "Not run — reason" if unavailable):
 
 ## 4. Risks and Limitations
 - Security, ABI, or data-integrity implications:

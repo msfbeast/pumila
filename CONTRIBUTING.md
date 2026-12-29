@@ -2,7 +2,14 @@
 
 Everyone, people and automated agents alike, follows [`AGENTS.md`](AGENTS.md).
 
-## What's active
+## Raspberry Pi 3
+
+Start with [the port notes](PI3_README.md). Run `make test` and `make audit`.
+Keep Apple inputs, generated binaries and raw logs out of pull requests. Include the exact build,
+hardware revision, core count and steps to reproduce. Label emulator results separately. Test the
+single-core fallback alongside multicore changes. Direct Pi 3 changes to this fork.
+
+## Upstream Pi 5 development
 
 | Path | What it is | How it's checked |
 |---|---|---|

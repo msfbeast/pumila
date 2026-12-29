@@ -93,3 +93,13 @@
 /scripts/malum-display-keep
 # The armstub that comes with the checkout (build_armstub.py PREBUILT)
 !malum-xlate/rpi5/malum-24mhz.bin
+
+# Local Pi 3 captures, caches and working trees
+/.claude/
+*.tc
+*.BIN
+/LOG.TXT
+/output/playwright/
+/.playwright-cli/
+!site/desktop.jpg
+!site/demo.mp4

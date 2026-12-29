@@ -4,8 +4,9 @@
 inode, so owner, mode and attributes stay). Writes removed.json and packed.json to build/lite/work."""
 
 import concurrent.futures as F, ctypes as C, hashlib, json, os, shutil, stat, subprocess, sys, tempfile, collections, time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from disklib import LITE, SOURCES, WORK, Image, run
+from disklib import LITE, WORK, Image, run
 from rules import DATA, TREES, drop
 
 SCRATCH = WORK / "scratch"
@@ -90,24 +91,41 @@ def pack(p, tmp):
                 os.unlink(x)
 
 
-if __name__ == "__main__":
-    path = Path(sys.argv[1]).resolve()
-    assert path.parent == LITE and path.name not in SOURCES
-    only = int(os.environ.get("LIMIT", "0"))
+@contextmanager
+def scratch_volume():
     os.makedirs(SCRATCH, exist_ok=True)
     assert not os.path.ismount(SCRATCH)
-    run("rm", "-f", SCRATCH_DMG)
+    if SCRATCH_DMG.exists() or SCRATCH_DMG.is_symlink():
+        raise SystemExit(f"Existing scratch image requires inspection: {SCRATCH_DMG}")
     run("hdiutil", "create", "-size", "1500m", "-fs", "APFS", "-volname", "trim-scratch", SCRATCH_DMG)
     run("hdiutil", "attach", "-nobrowse", "-mountpoint", SCRATCH, SCRATCH_DMG)
-    assert os.path.ismount(SCRATCH)
-    i = Image(path)
-    gone = {}
-    packed = {}
-    tmp = tempfile.mkdtemp(dir=WORK)
     try:
+        if not os.path.ismount(SCRATCH):
+            raise RuntimeError("scratch volume did not mount")
+        yield
+    finally:
+        run("hdiutil", "detach", SCRATCH)
+        SCRATCH_DMG.unlink()
+
+
+if __name__ == "__main__":
+    path = Path(sys.argv[1]).resolve()
+    if path.parent != LITE or not path.match("trim-*.img") or not path.is_file() or path.stat().st_nlink != 1:
+        raise SystemExit("Expected a dedicated trim-*.img clone in build/lite")
+    only = int(os.environ.get("LIMIT", "0"))
+    with ExitStack() as stack:
+        stack.enter_context(scratch_volume())
+        i = Image(path)
+        stack.callback(i.detach)
+        gone = {}
+        packed = {}
+        tmp = stack.enter_context(tempfile.TemporaryDirectory(dir=WORK))
         for vol in ("System", "Data", "Preboot"):
-            m = i.mount(i.vol(vol, i.disk + "s1"), WORK / ("t" + vol))
-            assert m.is_mount()
+            m = i.mount(i.vol(vol, i.disk + "s1"), WORK / ("t" + vol), store=i.disk + "s1")
+            if not m.is_mount():
+                raise RuntimeError(f"Mount failed: {m}")
+            mounts = stack.enter_context(ExitStack())
+            mounts.callback(run, "umount", m, ok=True)
             R = len(str(m)) + 1
             why = collections.Counter()
             todo = []
@@ -175,15 +193,9 @@ if __name__ == "__main__":
                 "MB",
             )
             run("umount", m)
+            mounts.pop_all()
         for v in i.container(i.disk + "s1")["Volumes"]:
             say(v["Name"], round(v["CapacityInUse"] / 1e6), "MB")
         say(run("diskutil", "apfs", "resizeContainer", i.disk + "s1", "limits", ok=True))
-    finally:
-        for v in ("System", "Data", "Preboot"):
-            run("umount", WORK / f"t{v}", ok=True)
-        i.detach()
-        shutil.rmtree(tmp)
-        run("hdiutil", "detach", SCRATCH)
-        run("rm", "-f", SCRATCH_DMG)
     json.dump(gone, open(WORK / "removed.json", "w"))
     json.dump(packed, open(WORK / "packed.json", "w"))

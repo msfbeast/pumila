@@ -4,10 +4,13 @@
 import plistlib, re, subprocess
 from pathlib import Path
 
+# The image tools still use assertions to protect disk operations. Never run with them stripped.
+if not __debug__:
+    raise RuntimeError("Disk image checks require Python without -O or PYTHONOPTIMIZE")
+
 REPO = Path(__file__).resolve().parents[3]
 LITE = REPO / "build/lite"  # the images
 WORK = LITE / "work"  # mount points, lists, test runs
-SOURCES = ("base.img", "work.img")  # never changed
 
 
 def run(*c, ok=False):
@@ -64,7 +67,8 @@ class Image:
                 for p in c.get("PhysicalStores", [])
             )
         ]
-        assert len(c) == 1, (s.disk, store, len(c))
+        if len(c) != 1 or len(c[0]["PhysicalStores"]) != 1:
+            raise ValueError(f"Expected a single-store container on {store or s.disk}")
         return c[0]
 
     def vol(s, role, store=None):
@@ -82,18 +86,17 @@ class Image:
             "/dev/" + s.container(store)["ContainerReference"],
         )
 
-    def mount(s, dev, at, rw=True):
-        assert dev[5:] in [
-            v["DeviceIdentifier"]
-            for c in pl("diskutil", "apfs", "list", "-plist")["Containers"]
-            if any(p["DeviceIdentifier"].startswith(s.disk[5:]) for p in c.get("PhysicalStores", []))
-            for v in c["Volumes"]
-        ], dev
+    def mount(s, dev, at, rw=True, *, store=None):
+        volumes = s.container(store)["Volumes"]
+        if dev not in {"/dev/" + v["DeviceIdentifier"] for v in volumes}:
+            raise ValueError(f"{dev} does not belong to the attached container")
         at = Path(at)
+        if at.is_symlink() or at.is_mount():
+            raise ValueError(f"Unsafe mount point: {at}")
         at.mkdir(parents=True, exist_ok=True)
         run("mount", "-t", "apfs", "-o", ("rw" if rw else "ro") + ",nobrowse,noowners", dev, at)
         return at
 
     def detach(s):
         s.check()
-        print(run("hdiutil", "detach", s.disk, ok=True).strip())
+        print(run("hdiutil", "detach", s.disk).strip())

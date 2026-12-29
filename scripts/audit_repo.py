@@ -23,12 +23,16 @@ ACTIVE_DIRS = (
     "malum-air2v3d",
     "malum-audio",
     "malum-bmc",
+    "site",
     "scripts",
     "tests",
     ".github",
 )
 
 ACTIVE_ROOT_FILES = (
+    "PI3_README.md",
+    "SITE.md",
+    "UPSTREAM.md",
     "README.md",
     "ROADMAP.md",
     "AGENTS.md",
@@ -45,6 +49,7 @@ SELF_EXEMPT_PATH_CHECK = {
 }
 
 PRIVATE_PATH_PATTERNS = (
+    (re.compile(r"/Users/(?!Shared/)[A-Za-z0-9._+-]+/"), "hardcoded macOS home directory path"),
     (re.compile(r"/mnt/[a-zA-Z]/Users/"), "hardcoded Windows/WSL user path"),
     (re.compile(r"[A-Za-z]:\\Users\\"), "hardcoded Windows user path"),
     (re.compile(r"/home/[A-Za-z0-9._-]+/"), "hardcoded Linux home directory path"),

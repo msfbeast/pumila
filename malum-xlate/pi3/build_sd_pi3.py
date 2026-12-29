@@ -20,7 +20,7 @@ FIRMWARE = ("bootcode.bin", "start_cd.elf", "fixup_cd.dat")
 FIRMWARE_DIR = base.REPO_ROOT / "build/downloads/rpi-firmware"
 
 CONFIG = f"""\
-# Project Malum on a Raspberry Pi 3B or 3B+ (1 GB). Written by build_sd_pi3.py.
+# Project Malum on a Raspberry Pi 3 Model B (3B+ untested) (1 GB). Written by build_sd_pi3.py.
 arm_64bit=1
 kernel=kernel8.img
 kernel_address=0x80000
@@ -55,7 +55,7 @@ Project Malum: Raspberry Pi 3 boot files, HDMI screen version
 =============================================================
 Contains Apple software. Do not share these files.
 
-Needs: Raspberry Pi 3B or 3B+, a microSD card of 1 GB or more, and an HDMI screen (made for the 5 inch
+Needs: Raspberry Pi 3 Model B (3B+ untested), a microSD card of 1 GB or more, and an HDMI screen (made for the 5 inch
 800x480 LCDWiki MPI5008). The MPI5008's GPIO socket carries only power and touch, so connect HDMI too.
 
 1. Format the card as MS-DOS (FAT32) with a Master Boot Record. This erases it.
@@ -72,7 +72,7 @@ Project Malum: Raspberry Pi 3 boot files
 ========================================
 Contains Apple software. Do not share these files.
 
-Needs: Raspberry Pi 3B or 3B+, a microSD card of 1 GB or more, and a 3.3 V USB serial adapter (never 5 V).
+Needs: Raspberry Pi 3 Model B (3B+ untested), a microSD card of 1 GB or more, and a 3.3 V USB serial adapter (never 5 V).
 
 1. Format the card as MS-DOS (FAT32) with a Master Boot Record. This erases it.
 2. Copy every file in this folder to the top level of the card, then eject it.

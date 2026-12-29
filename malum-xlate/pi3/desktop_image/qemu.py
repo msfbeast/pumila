@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 """Run the desktop image in QEMU's raspi3b and drive it. Writes go to a clone in build/lite/work/runs/NAME.
 
-qemu.py run NAME IMAGE --kc KERNEL [--cpus 4] [--seconds N] [--keep]     boot a disk image, console in runs/NAME/live
+qemu.py run NAME IMAGE --kc KERNEL --trustcache CACHE --root-volume UUID_FILE [--cpus 4] [--seconds N] [--keep]
+GUI automation assumes the guest user pi has UID 501. Console output goes to runs/NAME/live.
 qemu.py shot NAME FILE                                                   screenshot, to runs/NAME/FILE
 qemu.py ask NAME SECONDS COMMAND                                         run a command in the image's root shell
 qemu.py point NAME X,Y[,click|double|down|up] ...                        move the mouse (the guest says where it is)
@@ -307,8 +308,8 @@ def main() -> None:
     image.add_argument("image", type=Path)
     image.add_argument("--kc", type=Path, required=True)
     image.add_argument("--cpus", type=int, choices=(1, 2, 4), default=1)
-    image.add_argument("--trustcache", type=Path, default=WORK / "desk7.tc")
-    image.add_argument("--root-volume", type=Path, default=WORK / "rootvol.txt", help="file with the volume's UUID")
+    image.add_argument("--trustcache", type=Path, required=True)
+    image.add_argument("--root-volume", type=Path, required=True, help="file with the volume's UUID")
     image.add_argument("--boot-args", default="")
     image.add_argument("--no-dma", action="store_true", help="read the card as a board does, which is slower here")
     card.add_argument("name")

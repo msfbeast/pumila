@@ -188,9 +188,9 @@ class TestComposeRuns(Contract):
 
     def test_target_record(self) -> None:
         plan = SimpleNamespace(drive=None, size=5)
-        self.assertEqual(mi.target_record(plan, Path("/Users/someone/x.img")), {"file": "x.img", "size": 5})
+        self.assertEqual(mi.target_record(plan, Path("/example/someone/x.img")), {"file": "x.img", "size": 5})
         plan.drive = SimpleNamespace(name="disk4", model="Reader", size=7)
-        self.assertEqual(mi.target_record(plan, Path("/Users/someone/x.img")),
+        self.assertEqual(mi.target_record(plan, Path("/example/someone/x.img")),
                          {"disk": "disk4", "model": "Reader", "size": 7})
 
     def test_stale_partial_is_replaced(self) -> None:

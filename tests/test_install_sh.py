@@ -20,7 +20,7 @@ sys.path[:0] = [str(HERE), str(HERE.parent / "scripts")]
 import release_source  # noqa: E402
 import test_installer_ui as terminal  # noqa: E402
 
-SCRIPT = HERE.parent / "install.sh"
+SCRIPT = HERE.parent / "install-pi5.sh"
 VERSION = "v9.8.7"
 # What the real Mac commands answer; each call is written down first.
 FAKES = {

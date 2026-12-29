@@ -102,6 +102,7 @@ struct UncachedDmaRegion {
 };
 } // namespace platform
 
+bool g_cpu_scanout = false;
 struct DisplayState {
     FramebufferDesc fb{};
     IOMemoryDescriptor *fb_md = nullptr;
@@ -122,6 +123,7 @@ struct DisplayState {
     platform::UncachedDmaRegion cursor_memory{}, scan1{}, scan_more[2]{};
     cursor::Storage cursor_storage{};
     cursor::Snapshot pointer{};
+    cursor::Painter painter{};
     ring::Ring flips{};
     uint8_t scan_target = 0u, scan_alloc_failed = 0u;
     uintptr_t scan_owner = 0u;

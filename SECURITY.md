@@ -1,5 +1,17 @@
 # Security
 
+## Raspberry Pi 3 research port
+
+Only use expendable media and trusted local inputs. Do not enter Apple IDs, credentials or private data.
+The A53 compatibility path changes instruction and integrity checks. Do not rely on Apple platform
+security guarantees. The port runs privileged experimental code, allows writable storage and has
+no verified clean shutdown on hardware. Keep backups. For a Graft vulnerability, use **Security → Report a vulnerability** on this fork if available.
+Otherwise ask [@msfbeast007](https://x.com/msfbeast007) for a private reporting channel.
+Share no technical details publicly. Send the affected revision, impact and reproduction steps privately.
+The contacts below are for upstream Project Malum issues only.
+
+## Upstream Pi 5 notes
+
 Malum runs macOS 27.2.1 (`26B131`) bare-metal on non-Apple ARM64 hardware (Raspberry Pi 5, `BCM2712` + `RP1`).
 It's an experimental research project, and it isn't hardened for multi-user or hostile production use.
 
@@ -22,7 +34,7 @@ Known gaps:
 4. Destructive storage operations. Any SD/NVMe flashing tool must make you pick the target explicitly, check
    that it's the right device, and run preflight checks first.
 
-## Reporting a vulnerability
+## Reporting an upstream Project Malum vulnerability
 
 Please report it privately first. Open a GitHub Security Advisory at
 `https://github.com/Cam396/projectmalum/security/advisories/new`, or contact the maintainer (`@Cam396`) directly

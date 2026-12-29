@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""The source archive of a release, and its pin in install.sh.
+"""The upstream Pi 5 release archive, and its pin in install-pi5.sh.
 
     release_source.py make v0.3.0 OUT_DIR     OUT_DIR/malum-v0.3.0.tar.gz from that tag, always the same bytes
-    release_source.py pin v0.3.0 ARCHIVE      write the version and the archive's SHA-256 into install.sh
-    release_source.py check                   download what install.sh points to and compare it
+    release_source.py pin v0.3.0 ARCHIVE      write the version and the archive's SHA-256 into install-pi5.sh
+    release_source.py check                   download what install-pi5.sh points to and compare it
 
 GitHub's own "Source code" archives may change their bytes, so the release gets this file instead. The checksum can't
-be inside the archive it belongs to: tag, make, upload, pin, commit install.sh to main, check. The one line in the
-README always takes install.sh from main.
+be inside the archive it belongs to: tag, make, upload, pin, commit install-pi5.sh to main, check. This does not build the Pi 3 desktop.
 """
 from __future__ import annotations
 
@@ -22,7 +21,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-INSTALL = ROOT / "install.sh"
+INSTALL = ROOT / "install-pi5.sh"
 PINS = re.compile(r"^(    local pinned=)(\S*)\n(    local sha256=)(\S*)$", re.M)
 NEEDED = ("malum-install", "malum-xlate/malum_install.py", "malum-xlate/COMMIT", "config/pi5-usb.txt", "LICENSE")
 
@@ -53,7 +52,7 @@ def make(version: str, directory: Path, commit: str | None = None) -> Path:
 def pinned(text: str) -> tuple:
     found = PINS.search(text)
     if not found:
-        raise SystemExit("install.sh has no pins")
+        raise SystemExit("install-pi5.sh has no pins")
     return found.group(2), found.group(4)
 
 
@@ -70,7 +69,7 @@ def pin(version: str, archive: Path, script: Path = INSTALL) -> str:
 def check() -> None:
     version, sha = pinned(INSTALL.read_text())
     if not sha:
-        raise SystemExit(f"install.sh has no SHA-256 for {version} yet")
+        raise SystemExit(f"install-pi5.sh has no SHA-256 for {version} yet")
     url = f"https://github.com/Cam396/ProjectMalum/releases/download/{version}/{name(version)}"
     with urllib.request.urlopen(url, timeout=60) as r:
         got = hashlib.sha256(r.read()).hexdigest()
@@ -84,7 +83,7 @@ def main(argv: list) -> None:
         out = make(argv[1], Path(argv[2]), *argv[3:])
         print(f"{out}  {out.stat().st_size} bytes  SHA-256 {hashlib.sha256(out.read_bytes()).hexdigest()}")
     elif argv[:1] == ["pin"] and len(argv) == 3:
-        print(f"install.sh now installs {argv[1]}, SHA-256 {pin(argv[1], Path(argv[2]))}. Commit it to main.")
+        print(f"install-pi5.sh now installs {argv[1]}, SHA-256 {pin(argv[1], Path(argv[2]))}. Commit it to main.")
     elif argv == ["check"]:
         check()
     else:

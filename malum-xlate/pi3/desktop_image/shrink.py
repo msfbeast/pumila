@@ -11,7 +11,10 @@ sys.path.insert(0, str(REPO / "malum-xlate"))
 import gpt  # noqa: E402
 
 src, out = [Path(x).resolve() for x in sys.argv[1:3]]
-assert src.parent == out.parent == LITE and src.name.startswith("trim") and not out.exists()
+if src.parent != LITE or out.parent != LITE or not src.match("trim-*.img") or out.exists():
+    raise SystemExit("Expected a trim-*.img clone and unused output under build/lite")
+if not src.is_file() or src.stat().st_nlink != 1 or out.is_symlink():
+    raise SystemExit("Invalid image or output path")
 SIZE = 12 << 30
 t0 = time.time()
 

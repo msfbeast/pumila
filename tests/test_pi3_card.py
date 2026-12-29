@@ -2,6 +2,7 @@
 import io
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ sys.path[:0] = [str(PI3), str(PI3.parent), str(PI3 / "desktop_image")]
 
 import build_card_pi3 as card  # noqa: E402
 import rules  # noqa: E402
+import disklib  # noqa: E402
 
 SECTORS = (12 << 30) // 512
 
@@ -22,6 +24,61 @@ def partitions(table):
 
 
 class TestCard(unittest.TestCase):
+    def test_short_image_fails_verification(self):
+        with self.assertRaises(EOFError):
+            card.digest_of(io.BytesIO(b"x"), 0, 2)
+
+    def test_publish_collision_rolls_back_only_new_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src, meta, image = [root / name for name in ("new", "meta", "image")]
+            src.write_bytes(b"new")
+            image.write_bytes(b"original")
+            with self.assertRaises(FileExistsError):
+                card.publish([(src, meta), (src, image)])
+            self.assertFalse(meta.exists())
+            self.assertEqual(image.read_bytes(), b"original")
+            meta.symlink_to(root / "missing")
+            with self.assertRaises(FileExistsError):
+                card.publish([(src, meta)])
+            self.assertTrue(meta.is_symlink())
+
+    def test_scratch_cleanup_after_failure(self):
+        import trim
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dmg = root / "scratch.dmg"
+            with patch.object(trim, "SCRATCH", root), patch.object(trim, "SCRATCH_DMG", dmg), \
+                    patch.object(trim, "run") as run, patch("os.path.ismount", side_effect=[False, True]):
+                with self.assertRaisesRegex(RuntimeError, "image failed"):
+                    with trim.scratch_volume():
+                        dmg.touch()
+                        raise RuntimeError("image failed")
+                run.assert_called_with("hdiutil", "detach", root)
+                self.assertFalse(dmg.exists())
+
+    def test_disk_tools_reject_optimized_python(self):
+        result = subprocess.run([sys.executable, "-B", "-O", "-c", "import disklib"],
+                                cwd=PI3 / "desktop_image", capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Disk image checks require", result.stderr)
+
+    def test_mount_requires_selected_partition(self):
+        image = object.__new__(disklib.Image)
+        image.disk = "/dev/disk2"
+
+        def entry(store, volume):
+            return {"PhysicalStores": [{"DeviceIdentifier": store}], "Volumes": [{"DeviceIdentifier": volume}]}
+
+        containers = [entry("disk20s1", "disk21s1"), entry("disk2s1", "disk5s1"), entry("disk2s2", "disk6s1")]
+        with tempfile.TemporaryDirectory() as td, patch.object(image, "check"), \
+                patch.object(disklib, "pl", return_value={"Containers": containers}), patch.object(disklib, "run") as run:
+            for dev in ("/dev/disk21s1", "/dev/disk6s1", "xxxxx disk5s1"):
+                with self.assertRaises(ValueError):
+                    image.mount(dev, td, store="/dev/disk2s1")
+            run.assert_not_called()
+            self.assertEqual(image.mount("/dev/disk5s1", td, store="/dev/disk2s1"), Path(td))
+
     def test_partitions(self):
         table = card.mbr(SECTORS, b"abcd")
         self.assertEqual((len(table), table[440:444], table[510:]), (512, b"abcd", b"\x55\xaa"))

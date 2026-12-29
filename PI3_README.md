@@ -1,4 +1,8 @@
-# ProjectMalum-Pi3
+# Graft · Pi 3 engineering guide
+
+> **Source preview.** This document records individual bring-up stages. A fresh clone cannot yet
+> recreate the whole desktop from an Apple restore image. The Pi 5 installer is separate.
+> What it can build, up to a root shell, is under "Start from nothing".
 
 macOS 27.2.1 (`26B131`) on a **Raspberry Pi 3 Model B**: four Cortex-A53 cores and 1 GB of RAM. It runs on the board itself,
 with no Linux underneath and no remote desktop. A small hypervisor stands in for the processor features the Pi 3 lacks,
@@ -13,14 +17,15 @@ Raspberry Pi 5. Most of what makes it possible is theirs: see [Credits](#credits
 
 ## What works
 
-Seen on one board (revision `a02082`), on 28 Dec 2026:
+Seen on one board (revision `a02082`), on 28 and 29 Dec 2026:
 
 | | |
 | --- | --- |
 | Works | Desktop, Dock, Finder, Calculator, Control Center, Safari's start page, a wired USB mouse, HDMI, one or four cores |
-| Slow | On four cores the wallpaper takes about 3 min 25 s from the kernel's start, and Calculator about 90 s to open |
+| Slow | On four cores the wallpaper takes about 3 min 25 s from the kernel's start, and Calculator 60 to 90 s to open |
 | Doesn't work | Network, sound, graphics acceleration |
-| Not tried on a board | Keyboard, a clean shutdown, a run longer than 22 minutes, the Pi 3B+, two cores |
+| Longest run | 67 minutes, no faults |
+| Not seen on a board | Keyboard, a clean shutdown, the Pi 3B+, two cores |
 | Known faults | No icon on the Utilities folder, thin lines in Calculator, the menu bar can hide until an app opens |
 
 **What you can rebuild from this repository today:** the kernel and boot files, up to a root shell in QEMU or on a board.
@@ -183,12 +188,14 @@ Picker: Options, Shut Down, Restart) is complete about nine minutes into the boo
 Continue starts the Language Chooser, which is drawn in full about four minutes later. A click on a language selects it,
 though the screen may take several seconds to show it. Recovery has not run on a real board.
 
-**The desktop** comes up too, in QEMU and on a real board: the full 27.2.1 system from the IPSW, with most background services off,
-logs in by itself on four cores and shows the wallpaper, menu bar and Dock after eight to twelve minutes. Finder windows
-open, and Calculator starts from a click in the Dock and works with the mouse. One core gets there too, in 30 to 40
-minutes. WindowServer hands the pointer to the display driver as a layer of its own; the Pi 3 has no hardware plane for
+**The desktop** uses a prepared 27.2.1 system with most background services off. In historical QEMU runs,
+automatic login reached the wallpaper, menu bar and Dock in roughly 8–12 minutes on four cores and 30–40 minutes
+on one. These are emulator timings. The physical Model B reached the desktop on one and four cores with the
+12 GiB image. The [test record](malum-xlate/pi3/desktop_image/RESULTS.md) separates these runs from later rebuilds.
+WindowServer hands the pointer to the display driver as a layer of its own; the Pi 3 has no hardware plane for
 it here, so the driver draws it over the finished frame (`cursor::Painter` in `malum-kext/display_scanout.hpp`). The
-disk is not something this repository can build yet. Known faults: the Utilities folder has no icon, thin
+desktop disk cannot be built from scratch with this repository yet; the [image tools](malum-xlate/pi3/desktop_image/) start from a
+prepared one. Known faults: the Utilities folder has no icon, thin
 diagonal lines and unevenly shaded buttons show in Calculator, and everything is slow.
 
 - `make gui` adds the display driver from `malum-kext/` to the kernel; `malum_pi3=1` starts it. It copies each frame
@@ -216,7 +223,6 @@ diagonal lines and unevenly shaded buttons show in Calculator, and everything is
 - `lse_inline.py` replaces the kernel's busiest atomic instructions with exclusive loads and stores, which saves most of
   its traps. `tests/test_pi3_lse_inline.py` compares each replacement with the real instruction on an Apple CPU.
 - `malum_display_trace=N` logs the first N requests to the display driver.
-- `-DPI3_DISK_DMA` reads the card by DMA. It is off by default and has only been tried in QEMU.
 
 ## More Than One Core
 
@@ -258,8 +264,8 @@ Results in QEMU 11.1.2 on 27–28 Dec 2026:
 - Two cores: five cold boots in a row and a 955 s stress run passed, on a build slightly older than the final one.
 - Four cores: five runs completed and passed, each with the shell, 4 active CPUs, contended atomics, remapping,
   copy-on-write snapshots, memory fill and process spawning. The card files with `CONSOLE=screen` reach the prompt.
-- On 28 Dec, `make smp-check CPUS=4 STRESS_SECONDS=1800` passed 85 rounds in 1,802.83 s with zero
-  EL2 faults. One-round checks with `CPUS=1` and `CPUS=2` passed on the same revision. The RAMDisk
+- On 28 Dec, `make smp-check CPUS=4 STRESS_SECONDS=1800` [passed 97 rounds in 1,813.7 s](malum-xlate/pi3/desktop_image/RESULTS.md) with zero
+  EL2 faults. One-round checks with `CPUS=1` and `CPUS=2` also passed in earlier testing. The RAMDisk
   runs had no refetch reports. Use the aged-fetch guest test and a GUI boot to exercise that path.
 - The four-core desktop card ran on a real board for 22 minutes (see "On a real board"). Two cores have not run on one,
   and speed on 1, 2 and 4 cores has not been compared under equal conditions.
@@ -294,7 +300,7 @@ On an APFS Mac with Python 3.11+, supply trusted local inputs and a new output p
 volume. Keep the inputs detached. The script needs permission to attach and mount disk images.
 
 ```sh
-python3 malum-xlate/pi3/desktop_cache.py build/lite/base.img build/lite/cryptex.dmg build/lite/compressed.img
+python3 malum-xlate/pi3/desktop_cache.py build/lite/base.img build/lite/cryptex.dmg build/lite/work.img
 ```
 
 The tool clones the desktop, mounts only the clone's Preboot volume writable and verifies each
@@ -328,7 +334,9 @@ output that exists, devices included, so it cannot write a card:
 ```sh
 python3 malum-xlate/pi3/build_card_pi3.py build/lite/macos12.img build/lite/card.img --kc ONE_CORE_KERNEL \
     --kc4 FOUR_CORE_KERNEL --trustcache FILE --root-volume FILE_WITH_UUID
-python3 malum-xlate/pi3/desktop_image/qemu.py card test build/lite/card.img [--four]
+python3 malum-xlate/pi3/desktop_image/qemu.py card test build/lite/card.img
+# Use a distinct run directory for four cores
+python3 malum-xlate/pi3/desktop_image/qemu.py card test4 build/lite/card.img --four
 ```
 
 Block 8192 starts a FAT32 partition of 256 MiB with the firmware, `config.txt` for one core and `config4.txt` for
@@ -351,17 +359,20 @@ processor meanwhile. Use a 5 V, 2.5 A supply.
 ### Finding and removing the slow parts
 
 Cortex-A53 has none of the atomic instructions (LSE) that macOS uses everywhere, so each one traps and is emulated. In QEMU
-on four cores that took about a third of the processor's time.
+on four cores that took about a third of the processor's time. Everything here is off by default.
 
-- **Profiler.** `desktop_image/profile.py` prepares boot files whose EL2 (`profile.c`) samples every core into `PROFILE.BIN` on
-  the card, and reads the samples back by program, kernel function and cause. It is off unless you use those files.
-- **Apple's libraries.** `lib_atomics.py` writes a table of replacements for 2,766 places in the shared cache, picked by profiling.
-  With `pi3_el1_shim.py --library-atomics` and `build_card_pi3.py --library-atomics TABLE`, the kernel puts a branch to an
-  exclusive load and store in place of each one it meets. Only memory changes, never the disk. It is off by default.
-  `tests/test_pi3_lib_atomics.py` compares every variant with the real instruction on an Apple CPU.
+- **Profiler and log.** `desktop_image/profile.py make` prepares boot files whose EL2 samples every core into `PROFILE.BIN` and
+  keeps a readable `LOG.TXT` on the card: messages, panics, temperature, power, memory and swap. `read` and `log` show them.
+- **Apple's libraries.** `lib_atomics.py` writes a table of replacements for 2,766 places in the shared cache. With
+  `pi3_el1_shim.py --library-atomics` and `build_card_pi3.py --library-atomics TABLE`, the kernel puts a branch to an
+  exclusive load and store in place of each one it meets. Only memory changes, never the disk.
+- **Card reads.** `-DPI3_DISK_FAST=1` (`profile.py make --fast-disk`) reads the card by DMA and at up to 50 MHz, after comparing
+  1 MiB with the plain way at every start.
 
-In QEMU on four cores, one run each, this took programs' share of emulation from about 20 % to 3 %, and the wallpaper from
-about 15 minutes to 12. It has not run on a board. The kernel's own atomics are now the largest loss, about 22 %.
+On the board the card now gives 13.8 MB/s instead of 8.8, reads no longer hold up a core, and the Dock starts 113 s after
+the kernel instead of 127 (one run each). The library change has no before-and-after on a board yet; in QEMU it brought
+the wallpaper forward by about a fifth. The kernel's own atomics and the drawing are the largest costs left. The runs are in
+[the test record](malum-xlate/pi3/desktop_image/RESULTS.md).
 
 ### The Pi 3's graphics chip
 
@@ -374,7 +385,7 @@ run on a real one. The desktop does not use it. See [tests/pi/VC4.md](tests/pi/V
   kernel translation, boot code, drivers and Metal software renderer this port is built on.
 - **[Pectin](https://github.com/Cosmo/pectin)**, by [Cosmo](https://github.com/Cosmo), and
   [Jeff Geerling](https://github.com/geerlingguy), who help build Malum.
-- **The Pi 3 port:** msfbeast, who directed the work and tested it on the board. Most of the
+- **The Pi 3 port:** Sajid Khan ([@msfbeast007](https://x.com/msfbeast007)), who directed the work and tested it on the board. Most of the
   code was written with AI coding agents: Google Antigravity (the first version), Claude Code and OpenAI Codex.
 
 The licence is Malum's, MIT. See `LICENSE` and `THIRD_PARTY_NOTICES.md`.

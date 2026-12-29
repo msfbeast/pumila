@@ -49,7 +49,7 @@ turns it off at the first frame.
 # Real Raspberry Pi 3: results, 28 Dec 2026
 
 Raspberry Pi 3 Model B (`a02082`, 1 GB), LCDWiki MPI5008 screen at 800x480 over HDMI, wired USB mouse, a 15.6 GB microSD
-card. The card image above was written to the card and read back in full, with the same SHA-256. Everything below was
+card. The card image above was written to the card and read back in full, with the same SHA-256. The initial observations in this section were
 read from videos of the screen, so the EL2 counters are not known.
 
 | | One core (`config.txt`) | Four cores (`config4.txt`) |
@@ -66,11 +66,10 @@ at 3 min 12 s. The time the firmware takes before that was not filmed.
   Center, the menus, Safari's start page and Activity Monitor opened too. System Settings was in the menu bar, but its
   window was not seen.
 - Activity Monitor: system 67 %, user 33 %, idle 0 %, 436 threads. Its list of processes stayed empty.
-- The firmware's low-voltage sign showed three times, for one to three seconds each, late in the four-core run. The power
-  supply or its cable is too weak.
+- The firmware's low-voltage sign showed three times, for one to three seconds each, late in the four-core run. Power delivery was a concern.
 - After the one-core run the power was cut without a shutdown. The boot files were unchanged and the desktop started
   again.
-- Not tried: a clean shutdown, Calculator on one core, network, and a run longer than 22 minutes.
+- This initial demonstration did not test clean shutdown, Calculator on one core, networking or runs beyond 22 minutes.
 
 # Real Raspberry Pi 3: logged runs, 28 and 29 Dec 2026
 
@@ -90,3 +89,29 @@ started, as the profiler first saw each program; it shows on the screen a little
 - In runs 1 and 2 the profiler's own search for its files delayed the kernel by almost 48 s. That is fixed.
 - Memory: about 530 MB used by macOS and programs. No swap was used in runs 1, 2 and 5; 16 MB in run 4.
 - No comparison with the first filmed runs was made: those have no log. A clean shutdown has still not been seen.
+
+# Emulator comparison, 29 Dec 2026
+
+### Time to wallpaper in QEMU
+
+QEMU 11.1.2, raspi3b, Cortex-A53, CPU rendering at 800×480. One boot per table cell.
+Elapsed wall time in seconds from launch until wallpaper was detected. The first two columns
+used an instruction counter with multiple low-priority guests sharing the host. The repeat omitted
+the counter and moved the pointer periodically. The original and combined one-core runs encountered
+the lock screen. Compare only within a column.
+
+| Development build | 1 core | 4 cores | 1 core repeat |
+| --- | ---: | ---: | ---: |
+| Original | 2605.88 | 1179.02 | 2211.94 |
+| Kernel CAS and LDADD | 2210.90 | 1087.27 | 2256.77 |
+| Library atomics | 1743.82 | 834.36 | 1087.92 |
+| Both | 2183.44 | 796.97 | 1076.51 |
+
+The four-core difference between original and combined was 382 seconds in this sample.
+The library change is in this source, off by default; the kernel one is not. Host contention, profiling
+and login state affect the measurements. They say nothing about speed on a board.
+
+### Source preview
+
+Exported source trees pass `make test` on an Apple silicon Mac with Python 3.11 and QEMU. These checks include synthetic fixtures and emulated instructions. They do not rebuild
+or boot the desktop. The storage safeguards in this release still need a fresh end-to-end image test.

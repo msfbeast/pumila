@@ -30,7 +30,9 @@ def text(offset, *words):
 
 class TestErratum843419(unittest.TestCase):
     def test_finds_only_real_sequences(self):
-        find = lambda *a: errata.find_843419(text(*a), 0, 0x2000)
+        def find(*a):
+            return errata.find_843419(text(*a), 0, 0x2000)
+
         self.assertEqual(find(0xFF8, ADRP_X8, LDR_W9_X10, ADD_W9, STR_W9_X8), [0x1004])
         self.assertEqual(find(0xFFC, ADRP_X8, LDR_W9_X10, STR_W9_X8), [0x1004])
         self.assertEqual(find(0xFF4, ADRP_X8, LDR_W9_X10, ADD_W9, STR_W9_X8), [])

@@ -29,6 +29,7 @@ jobs:
             clang \
             lld \
             llvm \
+            libclang-rt-18-dev \
             clang-format \
             gcc-aarch64-linux-gnu \
             libc6-dev-arm64-cross \
