@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 154" stroke="#1b2120" stroke-width="2.5" stroke-linejoin="round">
+<title>Three generations of small computers</title>
+<defs>
+ <pattern id="pins" width="6" height="6" patternUnits="userSpaceOnUse"><path fill="#f7c656" stroke="none" d="M0 0h3v3H0z"/></pattern>
+ <pattern id="dot" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 0h2v2H0z" stroke="none" fill="#1b2120"/></pattern>
+ <g id="hole"><circle r="5.5" fill="#ffda7c"/><circle r="2" fill="#1b2120" stroke="none"/></g>
+ <g id="chip"><path d="M0 6h42M0 13h42M0 20h42M0 27h42M9 -4v42M17 -4v42M25 -4v42M33 -4v42" stroke="#ffd782"/><rect x="4" width="34" height="34" rx="2" fill="#343b39"/><path d="M9 25V5h23" stroke="#717570" fill="none" stroke-width="1.7"/></g>
+ <g id="port"><path d="M0 0h30v23H0z" fill="#d4d6ca"/><path d="M4 19V4h21" fill="none" stroke="white"/><path d="M20 12h9m-9 4h9" stroke="#868975"/></g>
+ <g id="pi">
+ <rect width="149" height="99" rx="7" fill="currentColor"/>
+ <path d="M10 25h18l15 15h66M13 85h16l29-29h80M46 88V66l19-19h44m-30 38V28h29" fill="none" stroke="white" opacity=".35"/>
+ <use href="#hole" x="11" y="11"/><use href="#hole" x="11" y="88"/><use href="#hole" x="108" y="11"/><use href="#hole" x="108" y="88"/>
+ <rect x="21" y="5" width="77" height="14" fill="#222"/><rect x="23" y="6" width="74" height="12" fill="url(#pins)" stroke="none"/>
+ <use href="#chip" x="37" y="32"/><use href="#chip" transform="translate(90 36) scale(.55)"/>
+ <use href="#port" x="123" y="5"/><use href="#port" x="123" y="34"/><use href="#port" x="123" y="68"/>
+ <path fill="#eeeae0" d="M49 88h30v14H49zM0 39h14v24H0z"/>
+ <path d="M20 32h8v32h-8zm65 36h10v8H85z" fill="#242926"/>
+ </g>
+</defs>
+<path fill="url(#dot)" stroke="none" d="M13 126l130-13 130 4 144-13 14 12-134 21-156-4-120 7z"/>
+<use href="#pi" color="#83ad8a" transform="translate(12 39) rotate(-10)"/>
+<use href="#pi" color="#229d70" transform="translate(159 14) rotate(6)"/>
+<g transform="translate(307 64) rotate(-9)">
+ <rect width="118" height="55" rx="7" fill="#57ac82"/>
+ <use href="#hole" x="9" y="9"/><use href="#hole" x="9" y="46"/><use href="#hole" x="109" y="9"/><use href="#hole" x="109" y="46"/>
+ <rect x="21" y="4" width="76" height="10" fill="url(#pins)" stroke="#225f4a"/>
+ <use href="#chip" transform="translate(42 20) scale(.7)"/>
+ <path fill="#eeeadd" d="M22 47h18v11H22zm43 0h12v11H65zm16 0h12v11H81z"/>
+</g>
+<path stroke="#d82e43" stroke-width="4" d="M337 31l-4-17m14 16 9-15m-2 22 17-6"/>
+</svg>
