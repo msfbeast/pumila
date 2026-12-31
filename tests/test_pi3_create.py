@@ -8,10 +8,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = Path(__file__).resolve().parents[1] / "malum-xlate/pi3/desktop_image"
 sys.path.insert(0, str(HERE))
 import create  # noqa: E402
+import disklib  # noqa: E402
 import services  # noqa: E402
 
 
@@ -212,6 +214,39 @@ esac""",
         (self.lite / "desktop.img").symlink_to(self.lite / "base.img")
         self.assertIn("Invalid checkpoint", self.build(False))
         self.assertFalse((self.lite / "card.img").exists())
+
+
+class TestUnmount(unittest.TestCase):
+    def test_transient_resource_busy_retries_before_forcing(self):
+        busy = subprocess.CompletedProcess(["umount"], 1, "", "umount: /tmp/tSystem: Resource busy\n")
+        clean = subprocess.CompletedProcess(["umount"], 0, "", "")
+        with (
+            mock.patch.object(disklib.subprocess, "run", side_effect=[busy, clean]) as run_mock,
+            mock.patch.object(disklib.time, "sleep") as sleep_mock,
+        ):
+            disklib.unmount(Path("/tmp/tSystem"), retries=3, delay=0.1)
+        self.assertEqual(run_mock.call_count, 2)
+        self.assertEqual(run_mock.call_args_list[0].args[0], ["umount", "/tmp/tSystem"])
+        sleep_mock.assert_called_once_with(0.1)
+
+    def test_persistent_resource_busy_falls_back_to_force(self):
+        busy = subprocess.CompletedProcess(["umount"], 1, "", "umount: /tmp/tSystem: Resource busy\n")
+        forced = subprocess.CompletedProcess(["diskutil", "unmount", "force"], 0, "", "")
+        with (
+            mock.patch.object(disklib.subprocess, "run", side_effect=[busy, busy, forced]) as run_mock,
+            mock.patch.object(disklib.time, "sleep"),
+        ):
+            disklib.unmount("/tmp/tSystem", retries=2, delay=0.1)
+        self.assertEqual(run_mock.call_args_list[-1].args[0], ["diskutil", "unmount", "force", "/tmp/tSystem"])
+
+    def test_non_busy_error_fails_without_forcing(self):
+        err = subprocess.CompletedProcess(["umount"], 1, "", "umount: /tmp/tSystem: not currently mounted\n")
+        with mock.patch.object(disklib.subprocess, "run", return_value=err) as run_mock:
+            with self.assertRaises(RuntimeError):
+                disklib.unmount("/tmp/tSystem", retries=3, delay=0.1)
+        self.assertEqual(run_mock.call_count, 1)
+        with mock.patch.object(disklib.subprocess, "run", return_value=err):
+            disklib.unmount("/tmp/tSystem", ok=True, retries=3, delay=0.1)
 
 
 if __name__ == "__main__":

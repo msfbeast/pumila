@@ -57,8 +57,8 @@ You need an Apple silicon Mac with Xcode's command line tools, Python 3.11 or la
 
 ### The desktop
 
-This also needs LLVM (`brew install llvm lld`), about 100 GB of free space on an APFS volume (the images share most of
-it, so less is really used), and the firmware files of step 4 for the card image.
+This also needs LLVM and `liblzfse` (`brew install llvm lld lzfse`), about 100 GB of free space on an APFS volume (the
+images share most of it, so less is really used), and the firmware files of step 4 for the card image.
 
 1. Unpack and decrypt the three system images (about 20 GB, needs the network for Apple's keys):
 
@@ -82,7 +82,8 @@ it, so less is really used), and the firmware files of step 4 for the card image
 The build checks the kernel and atomics records, verifies the full desktop before publishing or reusing it,
 and checks the card and its inputs on reuse. A failed shrink or verification leaves a separate working image.
 Do not rename it to `desktop.img`. If a lock, partial output or missing checksum blocks a retry, first confirm
-no builder is running and no images are mounted. Keep the failed build for inspection and use a fresh checkout
+no builder is running and no images are mounted. Exclude `build/` from IDE or Spotlight indexing so scanners
+do not hold mounted volumes under `build/lite/work/` busy during `umount`. Keep the failed build for inspection and use a fresh checkout
 for a new build. Do the same after changing source, firmware or Apple inputs. Older builds lack the new records.
 
 The steps:

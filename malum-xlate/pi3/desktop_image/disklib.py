@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 """APFS steps on a disk image file on a Mac, without sudo. Every command takes only devices of the image attached here."""
 
-import plistlib, re, subprocess
+import plistlib, re, subprocess, sys, time
 from pathlib import Path
 
 # The image tools still use assertions to protect disk operations. Never run with them stripped.
@@ -18,6 +18,35 @@ def run(*c, ok=False):
     if p.returncode and not ok:
         raise RuntimeError(f"{c}: {p.stdout}{p.stderr}")
     return p.stdout
+
+
+def unmount(at, *, ok=False, retries=5, delay=0.5):
+    """Unmount a disk image volume, retrying transient Resource busy locks and falling back to diskutil unmount force."""
+    target = str(at)
+    for attempt in range(max(1, retries)):
+        p = subprocess.run(["umount", target], capture_output=True, text=True)
+        if p.returncode == 0:
+            return p.stdout
+        msg = f"{p.stdout}{p.stderr}"
+        if "resource busy" not in msg.lower():
+            if ok:
+                return p.stdout
+            raise RuntimeError(f"('umount', {target!r}): {msg}")
+        if attempt + 1 < retries:
+            time.sleep(delay)
+
+    print(
+        f"note: {target} is busy (IDE or Spotlight indexing build/?), retrying with diskutil unmount force",
+        file=sys.stderr,
+        flush=True,
+    )
+    force = subprocess.run(["diskutil", "unmount", "force", target], capture_output=True, text=True)
+    if force.returncode == 0 or ok:
+        return force.stdout
+    raise RuntimeError(
+        f"('diskutil', 'unmount', 'force', {target!r}): {force.stdout}{force.stderr}"
+        " (exclude build/ from IDE or Spotlight indexing)"
+    )
 
 
 def pl(*c):

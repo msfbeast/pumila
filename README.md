@@ -84,7 +84,7 @@ shell, then to [the desktop](PI3_README.md#the-desktop) with `make desktop`. `ex
 | --- | --- |
 | Kernel translation and shim | `build/work/vma2_raw.img`, written by `extract_ipsw.py`; compatible toolchain |
 | QEMU shell | AArch64 QEMU with `raspi3b`; device tree, trust cache and RAM disk, all from `extract_ipsw.py --ramdisk` |
-| Desktop disk and card image | Apple silicon Mac with APFS, LLVM, the three system images from `extract_ipsw.py --images --decrypt`, and separate Raspberry Pi firmware |
+| Desktop disk and card image | Apple silicon Mac with APFS, LLVM, `lzfse`, the three system images from `extract_ipsw.py --images --decrypt`, and separate Raspberry Pi firmware |
 
 The whole build has run on one Mac so far, and its result on one Pi 3 Model B; the board videos show an earlier disk. The desktop
 tooling makes, changes and mounts disk images under `build/`. It only reads Apple's. Never pass a physical disk as an image.

@@ -7,7 +7,7 @@ bit. Ends with status 1 if anything differs."""
 import concurrent.futures as F, ctypes as C, hashlib, json, os, stat, sys, collections
 import struct, subprocess, zlib
 from disklib import LITE as L
-from disklib import REPO, WORK, Image, run
+from disklib import REPO, WORK, Image, run, unmount
 from rules import DATA, TREES, under
 
 sys.path.insert(0, str(REPO / "malum-xlate"))
@@ -111,7 +111,7 @@ try:
         new = [n for n in new if ".fseventsd" not in n]
         print(vol, len(J), "new", new[:5], flush=True)
         for m in ms:
-            run("umount", m)
+            unmount(m)
     c = collections.Counter(k for k, _ in bad)
     print(dict(cnt))
     print("PROBLEMS", dict(c))
@@ -121,7 +121,7 @@ try:
 finally:
     for v in ("System", "Data", "Preboot"):
         for n in ("va", "vb"):
-            run("umount", WORK / (n + v), ok=True)
+            unmount(WORK / (n + v), ok=True)
     a.detach()
     b.detach()
 

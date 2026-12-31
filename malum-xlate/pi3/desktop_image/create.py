@@ -36,7 +36,7 @@ from urllib.parse import quote
 
 import qemu
 import services
-from disklib import LITE, REPO, WORK, Image, pl, run
+from disklib import LITE, REPO, WORK, Image, pl, run, unmount
 
 sys.path[:0] = [str(REPO / "malum-xlate/pi3"), str(REPO / "malum-xlate")]
 import apfs_isc  # noqa: E402
@@ -86,7 +86,7 @@ def mounted(image: Image, role: str | None, name: str, rw: bool = False, store: 
     try:
         yield at
     finally:
-        run("umount", at)
+        unmount(at)
 
 
 def copy_blocks(src, dst, size: int, at: int) -> None:

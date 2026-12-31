@@ -6,7 +6,7 @@ inode, so owner, mode and attributes stay). Writes removed.json and packed.json 
 import concurrent.futures as F, ctypes as C, hashlib, json, os, shutil, stat, subprocess, sys, tempfile, collections, time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from disklib import LITE, WORK, Image, run
+from disklib import LITE, WORK, Image, run, unmount
 from rules import DATA, TREES, drop
 
 SCRATCH = WORK / "scratch"
@@ -125,7 +125,7 @@ if __name__ == "__main__":
             if not m.is_mount():
                 raise RuntimeError(f"Mount failed: {m}")
             mounts = stack.enter_context(ExitStack())
-            mounts.callback(run, "umount", m, ok=True)
+            mounts.callback(unmount, m, ok=True)
             R = len(str(m)) + 1
             why = collections.Counter()
             todo = []
@@ -192,7 +192,7 @@ if __name__ == "__main__":
                 round(sum(g for k, g in packed.items() if k.startswith(vol + "/")) / 1e6),
                 "MB",
             )
-            run("umount", m)
+            unmount(m)
             mounts.pop_all()
         for v in i.container(i.disk + "s1")["Volumes"]:
             say(v["Name"], round(v["CapacityInUse"] / 1e6), "MB")
